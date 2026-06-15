@@ -1,0 +1,12 @@
+[package]
+name = "asset-pipe"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mod-loader = { path = "../mod-loader" }
+rend3 = { path = "../rend3" }
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true

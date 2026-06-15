@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rend3",
+    "crates/rollback-net",
+    "crates/ecs-core",
+    "crates/asset-pipe",
+    "crates/mod-loader",
+    "crates/engine-core",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+thiserror = "2"
+tracing = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+proptest = "1"
+criterion = { version = "0.5", features = ["html_reports"] }
+log = "0.4"
+anyhow = "1"
+raw-window-handle = "0.6"
+tracing-subscriber = "0.3"
+naga = { version = "24", default-features = false, features = ["glsl-in", "spv-out"] }

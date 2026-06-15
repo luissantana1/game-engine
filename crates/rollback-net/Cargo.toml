@@ -1,0 +1,13 @@
+[package]
+name = "rollback-net"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ecs-core = { path = "../ecs-core" }
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

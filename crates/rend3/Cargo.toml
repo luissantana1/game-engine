@@ -1,0 +1,16 @@
+[package]
+name = "rend3"
+version.workspace = true
+edition.workspace = true
+
+[build-dependencies]
+naga.workspace = true
+
+[dependencies]
+vulkanalia = { version = "0.35", features = ["libloading", "window"] }
+winit = "0.30"
+raw-window-handle.workspace = true
+ecs-core = { path = "../ecs-core" }
+thiserror.workspace = true
+tracing.workspace = true
+cgmath = "0.18"
