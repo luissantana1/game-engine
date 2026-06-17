@@ -12,3 +12,5 @@ mod-loader = { path = "../mod-loader" }
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+cgmath = "0.18"
+winit = "0.30"
