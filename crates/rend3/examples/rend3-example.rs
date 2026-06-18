@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
-use cgmath::{Deg, Matrix4, Point3, Vector3, perspective};
-use rend3::{Renderer, RenderConfig};
+use cgmath::Matrix4;
+use rend3::{CameraParams, RenderConfig, Renderable, Renderer, Scene};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, WindowEvent};
@@ -47,12 +47,7 @@ impl ApplicationHandler for App {
         self.window = Some(window);
     }
 
-    fn window_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        _id: WindowId,
-        event: WindowEvent,
-    ) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
@@ -61,20 +56,32 @@ impl ApplicationHandler for App {
                 if let Some(ref renderer) = self.renderer {
                     let mut r = renderer.borrow_mut();
 
-                    let aspect = WIDTH as f32 / HEIGHT as f32;
+                    let mut scene = Scene::default();
+                    scene.renderables.push(Renderable {
+                        mesh: rend3::renderer::DEFAULT_CUBE_HANDLE,
+                        transform: Matrix4::from_angle_y(cgmath::Rad(self.rotation)).into(),
+                        base_color: [1.0, 1.0, 1.0, 1.0],
+                        metallic: 0.0,
+                        roughness: 0.5,
+                        base_color_texture: None,
+                    });
 
-                    let model = Matrix4::from_angle_y(cgmath::Rad(self.rotation));
+                    let camera = CameraParams {
+                        position: [
+                            self.distance * self.theta.sin() * self.phi.cos(),
+                            self.distance * self.phi.sin(),
+                            self.distance * self.theta.cos() * self.phi.cos(),
+                        ],
+                        target: [0.0, 0.0, 0.0],
+                        up: [0.0, 1.0, 0.0],
+                        fov_y_radians: std::f32::consts::FRAC_PI_4,
+                        near_plane: 0.1,
+                        far_plane: 100.0,
+                    };
 
-                    let eye = Point3::new(
-                        self.distance * self.theta.sin() * self.phi.cos(),
-                        self.distance * self.phi.sin(),
-                        self.distance * self.theta.cos() * self.phi.cos(),
-                    );
-                    let view =
-                        Matrix4::look_at_rh(eye, Point3::new(0.0, 0.0, 0.0), Vector3::new(0.0, 1.0, 0.0));
-                    let proj = perspective(Deg(45.0), aspect, 0.1, 10.0);
-
-                    r.render_frame(&model, &view, &proj);
+                    if let Some(window) = &self.window {
+                        r.render_frame(window, &scene, &camera, None);
+                    }
                 }
                 if let Some(window) = &self.window {
                     window.request_redraw();

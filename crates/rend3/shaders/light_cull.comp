@@ -1,0 +1,123 @@
+#version 450
+
+#define MAX_LIGHTS 8u
+#define MAX_LIGHTS_PER_TILE 256u
+#define TILE_SIZE 16u
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout(binding = 0) uniform SceneUBO {
+    mat4 view;
+    mat4 proj;
+    vec4 ambient;
+    vec4 light_positions[8];
+    vec4 light_colors[8];
+    uint light_count;
+    uint shadow_enabled;
+    uint screen_width;
+    uint screen_height;
+    uint tiles_x;
+    uint tiles_y;
+    uint tile_size;
+    uint _pad;
+    mat4 light_space;
+} scene;
+
+layout(std430, binding = 4) buffer LightIndexBuffer {
+    uint light_indices[];
+} light_index_buffer;
+
+layout(std430, binding = 5) buffer LightCountBuffer {
+    uint light_counts[];
+} light_count_buffer;
+
+// Unproject an NDC point (z is 0 or 1) to view space by using the inverse projection.
+vec3 unproject(vec2 ndc_xy, float ndc_z) {
+    mat4 inv_proj = inverse(scene.proj);
+    vec4 clip = vec4(ndc_xy, ndc_z, 1.0);
+    vec4 view_h = inv_proj * clip;
+    return view_h.xyz / view_h.w;
+}
+
+// Compute a view-space AABB for the current tile.
+// The tile covers screen pixels [x0, x1) x [y0, y1).
+void tile_view_aabb(in vec2 pixel_min, in vec2 pixel_max, out vec3 aabb_min, out vec3 aabb_max) {
+    aabb_min = vec3(1e30);
+    aabb_max = vec3(-1e30);
+    vec2 ndc_min = vec2(
+        pixel_min.x * 2.0 / float(scene.screen_width) - 1.0,
+        1.0 - pixel_min.y * 2.0 / float(scene.screen_height)
+    );
+    vec2 ndc_max = vec2(
+        pixel_max.x * 2.0 / float(scene.screen_width) - 1.0,
+        1.0 - pixel_max.y * 2.0 / float(scene.screen_height)
+    );
+
+    // Sample the four corners at both near and far plane.
+    for (int x = 0; x <= 1; x++) {
+        for (int y = 0; y <= 1; y++) {
+            vec2 ndc = mix(ndc_min, ndc_max, vec2(float(x), float(y)));
+            vec3 p0 = unproject(ndc, 0.0);
+            vec3 p1 = unproject(ndc, 1.0);
+            aabb_min = min(aabb_min, p0);
+            aabb_min = min(aabb_min, p1);
+            aabb_max = max(aabb_max, p0);
+            aabb_max = max(aabb_max, p1);
+        }
+    }
+}
+
+// Effective radius for point/spot lights based on intensity. Directional lights always apply.
+float effective_radius(uint i) {
+    float intensity = length(scene.light_colors[i].xyz);
+    return sqrt(intensity * 16.0);
+}
+
+// True if the light affects the tile. Directional lights always affect.
+bool light_affects_tile(uint i, vec3 aabb_min, vec3 aabb_max) {
+    uint light_type = uint(scene.light_positions[i].w + 0.5);
+    if (light_type == 0u) {
+        return true;
+    }
+
+    vec4 view_pos = scene.view * vec4(scene.light_positions[i].xyz, 1.0);
+    vec3 center = view_pos.xyz;
+    float radius = effective_radius(i);
+
+    vec3 closest = clamp(center, aabb_min, aabb_max);
+    return length(closest - center) <= radius;
+}
+
+void main() {
+    uint tile_x = gl_GlobalInvocationID.x;
+    uint tile_y = gl_GlobalInvocationID.y;
+    if (tile_x >= scene.tiles_x || tile_y >= scene.tiles_y) {
+        return;
+    }
+
+    uint tile_index = tile_y * scene.tiles_x + tile_x;
+
+    vec2 pixel_min = vec2(float(tile_x * scene.tile_size), float(tile_y * scene.tile_size));
+    vec2 pixel_max = vec2(
+        float(min((tile_x + 1u) * scene.tile_size, scene.screen_width)),
+        float(min((tile_y + 1u) * scene.tile_size, scene.screen_height))
+    );
+
+    vec3 aabb_min, aabb_max;
+    tile_view_aabb(pixel_min, pixel_max, aabb_min, aabb_max);
+
+    uint count = 0u;
+    uint base = tile_index * MAX_LIGHTS_PER_TILE;
+    uint max_count = min(MAX_LIGHTS_PER_TILE, scene.light_count);
+
+    for (uint i = 0u; i < max_count; i++) {
+        if (light_affects_tile(i, aabb_min, aabb_max)) {
+            if (count < MAX_LIGHTS_PER_TILE) {
+                light_index_buffer.light_indices[base + count] = i;
+                count++;
+            }
+        }
+    }
+
+    light_count_buffer.light_counts[tile_index] = count;
+}

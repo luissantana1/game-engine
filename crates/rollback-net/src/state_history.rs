@@ -23,7 +23,11 @@ impl<T: Clone> StateHistory<T> {
         if self.buffer.len() >= self.max_frames as usize {
             self.buffer.pop_front();
         }
-        self.buffer.push_back(StateEntry { frame, state, checksum });
+        self.buffer.push_back(StateEntry {
+            frame,
+            state,
+            checksum,
+        });
     }
 
     pub fn get(&self, frame: u64) -> Option<&StateEntry<T>> {
@@ -32,6 +36,10 @@ impl<T: Clone> StateHistory<T> {
 
     pub fn latest(&self) -> Option<&StateEntry<T>> {
         self.buffer.back()
+    }
+
+    pub fn latest_mut(&mut self) -> Option<&mut StateEntry<T>> {
+        self.buffer.back_mut()
     }
 
     pub fn earliest(&self) -> Option<&StateEntry<T>> {

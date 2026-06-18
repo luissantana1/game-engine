@@ -1,3 +1,9 @@
+pub mod args;
+pub mod components;
+pub mod fps;
+pub mod net;
+pub mod systems;
+
 pub fn init_logging() {
     tracing_subscriber::fmt()
         .with_target(true)

@@ -1,8 +1,12 @@
 # Implementation Plan: Rollback Netcode Engine
 
-**Branch**: `` | **Date**: 2026-06-14 | **Spec**: [spec.md](spec.md)
+**Branch**: `` | **Date**: 2026-06-14 | **Last updated**: 2026-06-17 | **Spec**: [spec.md](spec.md)
 
 **Input**: Feature specification from `specs/001-rollback-netcode-engine/spec.md`
+
+**Roadmap alignment**: This spec covers **Phase 0 + Phase 1a** of the [master roadmap](../000-master-roadmap/spec.md).
+See also: [002-simple-engine-architecture](../002-simple-engine-architecture/) (Phase 1b + 3),
+[003-rollback-netcoded-game-patterns](../003-rollback-netcoded-game-patterns/) (Phase 2 + 4).
 
 **Note**: This template is filled in by the `/speckit.plan` command. See `.specify/templates/plan-template.md` for the execution workflow.
 

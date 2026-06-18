@@ -1,13 +1,26 @@
+pub mod checksum;
+pub mod client;
 pub mod error;
-pub mod peer;
+pub mod ggrs_session;
+pub mod input;
 pub mod input_buffer;
-pub mod state_history;
+pub mod peer;
+pub mod registry;
+pub mod rollback;
+pub mod schedule;
 pub mod simulation;
+pub mod state_history;
+pub mod transport;
 
+pub use client::{ClientEvent, ClientSession, ConnectionState};
 pub use error::NetError;
-pub use peer::{PeerId, PeerInfo, PeerState};
+pub use input::*;
 pub use input_buffer::FrameInputs;
-pub use simulation::NetSession;
+pub use peer::{PeerId, PeerInfo, PeerState, PlayerInput};
+pub use simulation::{
+    DesyncDetection, FrameResult, GameSession, GgrsEvent, PlayerType, SessionBuilder,
+};
+pub use transport::{Packet, Transport, UdpTransport, deserialize_packet, serialize_packet};
 
 #[derive(Debug, Clone)]
 pub struct SessionConfig {

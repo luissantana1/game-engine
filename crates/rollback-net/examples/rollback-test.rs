@@ -1,7 +1,8 @@
-use std::env;
-use rollback_net::peer::{PeerInfo, PlayerInput};
-use rollback_net::simulation::NetSession;
+use rollback_net::input_buffer::FrameInputs;
+use rollback_net::peer::PlayerInput;
+use rollback_net::simulation::GameSession;
 use rollback_net::{NetStats, SessionConfig};
+use std::env;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -17,24 +18,20 @@ fn main() {
         sync_test_interval: 60,
     };
 
-    let mut session = NetSession::new(config);
+    let mut session = GameSession::new(config);
 
     if is_host {
-        let peer = PeerInfo {
-            peer_id: 1,
-            rtt_ms: 50.0,
-        };
-        match session.add_remote_peer(peer) {
-            Ok(id) => println!("Peer {id} connected"),
-            Err(e) => eprintln!("Failed to add peer: {e}"),
+        match session.add_remote_player(1) {
+            Ok(handle) => println!("Remote peer registered as handle {handle}"),
+            Err(e) => eprintln!("Failed to add remote player: {e}"),
         }
     }
 
-    let local_id = session.register_local_player();
-    println!("Local player registered as {local_id}");
+    let local_handle = session.add_local_player();
+    println!("Local player registered as handle {local_handle}");
 
     for frame in 1..=120 {
-        let inputs = rollback_net::input_buffer::FrameInputs {
+        let inputs = FrameInputs {
             frame,
             local: PlayerInput {
                 buttons: if frame % 60 == 0 { 1 } else { 0 },
@@ -44,7 +41,7 @@ fn main() {
             remote: vec![],
         };
 
-        let result = session.advance_frame(&inputs);
+        let result = session.advance_frame_with_closure(&inputs, |_world, _inputs| 0);
         let stats: NetStats = session.stats();
 
         if frame % 30 == 0 {

@@ -48,7 +48,7 @@ impl AssetOverlay {
             })
             .collect();
 
-        entries.sort_by_key(|a| a.priority);
+        entries.sort_by_key(|b| std::cmp::Reverse(b.priority));
         entries.dedup_by(|a, b| a.asset_path == b.asset_path);
 
         Self { entries }

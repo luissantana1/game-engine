@@ -1,0 +1,5 @@
+cargo test --workspace                    # run all 75 tests
+cargo run                                 # launch game client (renders 3D scene)
+cargo run --bin server -- 8765            # start dedicated game server
+.\test-build.ps1 15                       # end-to-end: build + server + 2 clients, 15 sec
+cargo run --example test-client -- 127.0.0.1:8765 Player1 30   # standalone test client

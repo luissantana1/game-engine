@@ -1,25 +1,21 @@
 # Rendering Interface (rend3 crate)
 
+Last updated: 2026-06-17 — Aligned with [000-master-roadmap](../000-master-roadmap/contracts/rend3-api.md)
+
 ## Public API Surface
 
 ```rust
 /// Initialize the rendering backend with a window handle.
-pub fn create_renderer(window: &WindowHandle, config: RenderConfig) -> Renderer;
+pub fn create_renderer(window: &Window, config: RenderConfig) -> Result<Renderer, RenderError>;
 
-/// Submit a frame for rendering. Returns when the frame is queued.
-pub fn render_frame(&self, scene: &Scene) -> FrameResult;
+/// Upload a mesh to GPU memory. Returns a handle for later use.
+pub fn upload_mesh(&mut self, data: &MeshData) -> MeshHandle;
 
-/// Load a mesh from GPU-optimized buffer data.
-pub fn create_mesh(&self, data: MeshData) -> MeshHandle;
+/// Submit a frame for rendering.
+pub fn render_frame(&mut self, scene: &Scene, camera: &CameraParams) -> FrameResult;
 
-/// Load a material from shader and texture parameters.
-pub fn create_material(&self, params: MaterialParams) -> MaterialHandle;
-
-/// Create a camera for the scene.
-pub fn create_camera(&self, params: CameraParams) -> CameraHandle;
-
-/// Create a light source.
-pub fn create_light(&self, params: LightParams) -> LightHandle;
+/// Handle swapchain resize.
+pub fn resize(&mut self, window: &Window) -> Result<(), RenderError>;
 ```
 
 ## Key Types
@@ -32,16 +28,36 @@ pub struct RenderConfig {
 }
 
 pub struct Scene {
-    pub cameras: Vec<CameraHandle>,
     pub renderables: Vec<Renderable>,
+    pub cameras: Vec<CameraHandle>,
     pub lights: Vec<Light>,
     pub ambient_light: [f32; 3],
 }
 
 pub struct Renderable {
     pub mesh: MeshHandle,
-    pub material: MaterialHandle,
+    pub material: u64,   // placeholder until MaterialHandle is fully wired
     pub transform: [[f32; 4]; 4],
+}
+
+pub struct CameraParams {
+    pub position: [f32; 3],
+    pub target: [f32; 3],
+    pub up: [f32; 3],
+    pub fov_y_radians: f32,
+    pub near_plane: f32,
+    pub far_plane: f32,
+}
+
+impl CameraParams {
+    pub fn view_matrix(&self) -> Matrix4<f32>;
+    pub fn projection_matrix(&self, aspect: f32) -> Matrix4<f32>;
+}
+
+pub struct Light {
+    pub position: [f32; 3],
+    pub color: [f32; 3],
+    pub intensity: f32,
 }
 
 pub struct FrameResult {
@@ -54,6 +70,15 @@ pub struct FrameResult {
 ## Error Handling
 
 - All fallible operations return `Result<T, RenderError>`
-- `RenderError` is a `thiserror` enum with variants: `InitFailed`,
-  `OutOfMemory`, `DeviceLost`, `ShaderCompile`, `ResourceNotFound`
+- `RenderError` is a `thiserror` enum with variants: `InitFailed`, `OutOfMemory`, `DeviceLost`, `ShaderCompile`, `ResourceNotFound`
 - Device loss triggers automatic resource re-creation
+
+## Implementation Status vs Target
+
+| Feature | Current Status | Target |
+|---------|---------------|--------|
+| `render_frame(&Scene, &CameraParams)` | Takes raw `&[Matrix4]`, `&CameraParams` not wired | Use Scene + CameraParams |
+| `upload_mesh()` | Not implemented (hardcoded CUBE_VERTICES) | Dynamic GPU upload from MeshData |
+| `CameraParams` methods | Not implemented | `view_matrix()`, `projection_matrix()` using cgmath |
+| `resize()` | Exists but never called | Called on WindowEvent::Resized |
+| `Scene`/`Renderable` | Structs defined but ignored | Consumed by render_frame |

@@ -1,5 +1,7 @@
 # Netcode Interface (rollback-net crate)
 
+Last updated: 2026-06-17 — Aligned with [000-master-roadmap](../000-master-roadmap/contracts/rollback-api.md)
+
 ## Public API Surface
 
 ```rust
@@ -62,10 +64,23 @@ pub struct NetStats {
 }
 ```
 
+## Evolution Path (per 000-master-roadmap)
+
+The current API is a placeholder. Per the master roadmap, it will evolve toward a GGRS-style API:
+
+| Feature | Current (placeholder) | Target (GGRS-style, Phase 2+4) |
+|---------|----------------------|--------------------------------|
+| `advance_frame` | Stub: increments counter, pushes dummy state | Deterministic: reads bitmask inputs, runs ECS simulation, produces state |
+| Input type | `PlayerInput { buttons: u8, analog_x/y: f32 }` | `GgrsConfig::Input = u8` bitmask (5 bits) |
+| Session type | `NetSession` (single struct) | `Session::P2P` | `Session::SyncTest` |
+| Builder | None | `SessionBuilder` with `with_input_delay()`, `add_player()` |
+| Rollback | Manual save/load_state | Automatic via `rollback_component_with_clone/copy` + `add_rollback()` |
+| Desync detection | None | `DesyncDetection::On { interval }` + checksum exchange |
+| Transport | None | WebRTC (browser) / UDP (native) via Transport trait |
+
 ## Determinism Guarantee
 
-- The `advance_frame` function MUST receive the same ordered inputs on all
-  peers to produce identical game state
-- State checksums are computed after each frame; mismatch triggers desync
-  recovery
+- The `advance_frame` function MUST receive the same ordered inputs on all peers to produce identical game state
+- State checksums are computed after each frame; mismatch triggers desync recovery
 - The host peer's simulation is authoritative for correction
+- See [003-determinism contract](../003-rollback-netcoded-game-patterns/contracts/determinism.md) for detailed rules

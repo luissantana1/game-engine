@@ -1,97 +1,592 @@
 use std::cell::RefCell;
+use std::net::SocketAddr;
+use std::str::FromStr;
+use std::time::Instant;
 
-use cgmath::{Deg, Matrix4, Point3, Vector3, perspective};
-use rend3::{Renderer, RenderConfig};
+use rend3::gui::ImGuiOverlay;
+use rend3::{CameraParams, Light, LightType, RenderConfig, Renderer, Scene};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
+
+use ecs_core::EntityId;
+use engine_core::args::CliArgs;
+use engine_core::components::{
+    Camera, MeshRef, MoveDir, Player, RenderQueue, Transform, Velocity, register_game_components,
+};
+use engine_core::fps::FpsCounter;
+use engine_core::net::client::NetClient;
+use engine_core::systems::{
+    camera_follow_system, input_to_move_dir_system, movement_system, world_to_renderables_system,
+};
+use futures::executor::ThreadPool;
+use matchbox_socket::WebRtcSocketBuilder;
+use rollback_net::client::ClientEvent;
+use rollback_net::ggrs_session::GgrsGameSession;
+use rollback_net::input::{INPUT_DOWN, INPUT_FIRE, INPUT_LEFT, INPUT_RIGHT, INPUT_UP, direction};
+use rollback_net::input_buffer::FrameInputs;
+use rollback_net::peer::PlayerInput;
+use rollback_net::schedule::{RollbackSchedule, SystemLabel};
+use rollback_net::simulation::{DesyncDetection, GameSession, GgrsEvent, SessionBuilder};
 
 const WIDTH: u32 = 800;
 const HEIGHT: u32 = 600;
 
+fn apply_bit(value: u32, bit: u8, set: bool) -> u32 {
+    if set {
+        value | bit as u32
+    } else {
+        value & !(bit as u32)
+    }
+}
+
 struct App {
     window: Option<Window>,
     renderer: Option<RefCell<Renderer>>,
-    theta: f32,
-    phi: f32,
-    distance: f32,
-    rotation: f32,
+    gui: Option<ImGuiOverlay>,
+    args: CliArgs,
+    net_client: Option<NetClient>,
+    current_input: u32,
+    local_frame: u64,
+    game_session: Option<GameSession>,
+    ggrs_session: Option<GgrsGameSession>,
+    scene_root: Option<EntityId>,
+    local_player: Option<EntityId>,
+    thread_pool: Option<ThreadPool>,
+    last_rtt: f64,
+    last_event: String,
+    synctest_events: Vec<GgrsEvent>,
+    fps_counter: FpsCounter,
+    last_frame_instant: Option<Instant>,
+    last_gpu_time_ms: f32,
+    last_gpu_time_supported: bool,
+    accumulator: f32,
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(args: CliArgs) -> Self {
         Self {
             window: None,
             renderer: None,
-            theta: 0.0,
-            phi: 0.0,
-            distance: 3.0,
-            rotation: 0.0,
+            gui: None,
+            args,
+            net_client: None,
+            current_input: 0,
+            local_frame: 0,
+            game_session: None,
+            ggrs_session: None,
+            scene_root: None,
+            local_player: None,
+            thread_pool: None,
+            last_rtt: 0.0,
+            last_event: String::new(),
+            synctest_events: Vec::new(),
+            fps_counter: FpsCounter::new(1.0, 128),
+            last_frame_instant: None,
+            last_gpu_time_ms: 0.0,
+            last_gpu_time_supported: false,
+            accumulator: 0.0,
+        }
+    }
+
+    fn build_schedule() -> RollbackSchedule {
+        let mut schedule = RollbackSchedule::new();
+        schedule.add_system(
+            SystemLabel::new("input_to_move_dir"),
+            Box::new(input_to_move_dir_system),
+        );
+        schedule.add_system(
+            SystemLabel::new("movement").after("input_to_move_dir"),
+            Box::new(movement_system),
+        );
+        schedule.add_system(
+            SystemLabel::new("camera_follow").after("movement"),
+            Box::new(camera_follow_system),
+        );
+        schedule.add_system(
+            SystemLabel::new("world_to_renderables").after("camera_follow"),
+            Box::new(world_to_renderables_system),
+        );
+        schedule
+    }
+
+    fn spawn_player(
+        session: &mut GameSession,
+        handle: usize,
+        position: [f32; 3],
+        color: [f32; 4],
+    ) -> EntityId {
+        let id = session.world_mut().spawn(());
+        session.world_mut().add_component(id, Player { handle });
+        session
+            .world_mut()
+            .add_component(id, Transform::new(position));
+        session.world_mut().add_component(id, MoveDir::default());
+        session.world_mut().add_component(id, Velocity::default());
+        session.world_mut().add_component(
+            id,
+            MeshRef {
+                mesh_handle: rend3::renderer::DEFAULT_CUBE_HANDLE,
+                base_color: color,
+                metallic: 0.0,
+                roughness: 0.5,
+            },
+        );
+        id
+    }
+
+    fn start_matchbox_session(
+        room_url: &str,
+        input_delay: usize,
+    ) -> Result<(GgrsGameSession, ThreadPool), String> {
+        let (mut socket, message_loop) = WebRtcSocketBuilder::new(room_url)
+            .add_unreliable_channel()
+            .build();
+
+        let channel = socket
+            .take_channel(0)
+            .map_err(|e| format!("failed to take channel: {e}"))?;
+
+        let pool = ThreadPool::new().map_err(|e| format!("failed to create thread pool: {e}"))?;
+        pool.spawn_ok(async {
+            let _ = message_loop.await;
+        });
+
+        let mut registry = rollback_net::registry::RollbackRegistry::new();
+        register_game_components(&mut registry);
+
+        let session =
+            GgrsGameSession::new_p2p(channel, 2, input_delay, 8, Self::build_schedule(), registry)
+                .map_err(|e| format!("failed to create ggrs p2p session: {e}"))?;
+
+        Ok((session, pool))
+    }
+
+    fn spawn_scene_root(session: &mut GgrsGameSession) -> EntityId {
+        let id = session.world_mut().spawn(());
+        session
+            .world_mut()
+            .add_component(id, RenderQueue::default());
+        id
+    }
+
+    fn spawn_player_ggrs(
+        session: &mut GgrsGameSession,
+        handle: usize,
+        position: [f32; 3],
+        color: [f32; 4],
+    ) -> EntityId {
+        let id = session.world_mut().spawn(());
+        session.world_mut().add_component(id, Player { handle });
+        session
+            .world_mut()
+            .add_component(id, Transform::new(position));
+        session.world_mut().add_component(id, MoveDir::default());
+        session.world_mut().add_component(id, Velocity::default());
+        session.world_mut().add_component(
+            id,
+            MeshRef {
+                mesh_handle: rend3::renderer::DEFAULT_CUBE_HANDLE,
+                base_color: color,
+                metallic: 0.0,
+                roughness: 0.5,
+            },
+        );
+        id
+    }
+
+    fn add_camera_to_scene_root_ggrs(
+        session: &mut GgrsGameSession,
+        scene_root: EntityId,
+        target: EntityId,
+    ) {
+        session.world_mut().add_component(
+            scene_root,
+            Camera {
+                mode: rend3::camera::CameraMode::follow(target, [0.0, 3.0, 5.0]),
+            },
+        );
+    }
+
+    fn active_world(&self) -> Option<&ecs_core::world::World> {
+        if let Some(ref session) = self.game_session {
+            Some(session.world())
+        } else if let Some(ref session) = self.ggrs_session {
+            Some(session.world())
+        } else {
+            None
         }
     }
 }
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        let window_title = if self.args.synctest {
+            "Game Engine [SYNCTEST]"
+        } else if self.args.connect.is_some() {
+            "Game Engine [NETWORK]"
+        } else {
+            "Game Engine"
+        };
+
         let window_attrs = Window::default_attributes()
-            .with_title("Game Engine")
+            .with_title(window_title)
             .with_inner_size(LogicalSize::new(WIDTH as f64, HEIGHT as f64));
         let window = event_loop.create_window(window_attrs).unwrap();
 
         let config = RenderConfig::default();
         let renderer = Renderer::new(&window, config).expect("Failed to create renderer");
+        let gui = unsafe { renderer.create_imgui_overlay() };
+        self.gui = Some(gui);
         self.renderer = Some(RefCell::new(renderer));
         self.window = Some(window);
+
+        if let Some(ref addr_str) = self.args.connect {
+            match SocketAddr::from_str(addr_str) {
+                Ok(addr) => {
+                    let mut client = NetClient::new("Player1");
+                    match client.connect(addr) {
+                        Ok(_) => {
+                            self.last_event = format!("Connecting to {addr}...");
+                            self.net_client = Some(client);
+                        }
+                        Err(e) => {
+                            self.last_event = format!("Connect failed: {e}");
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.last_event = format!("Invalid address '{addr_str}': {e}");
+                }
+            }
+        }
+
+        if let Some(ref room_url) = self.args.matchbox {
+            match Self::start_matchbox_session(room_url, self.args.input_delay as usize) {
+                Ok((mut session, pool)) => {
+                    self.scene_root = Some(Self::spawn_scene_root(&mut session));
+                    self.local_player = Some(Self::spawn_player_ggrs(
+                        &mut session,
+                        0,
+                        [-0.75, 0.0, 0.0],
+                        [1.0, 1.0, 1.0, 1.0],
+                    ));
+                    Self::add_camera_to_scene_root_ggrs(
+                        &mut session,
+                        self.scene_root.unwrap(),
+                        self.local_player.unwrap(),
+                    );
+                    Self::spawn_player_ggrs(
+                        &mut session,
+                        1,
+                        [0.75, 0.0, -0.8],
+                        [1.0, 0.0, 0.0, 1.0],
+                    );
+                    self.ggrs_session = Some(session);
+                    self.thread_pool = Some(pool);
+                    self.last_event = format!("P2P connecting to {room_url}");
+                }
+                Err(e) => {
+                    self.last_event = format!("P2P setup failed: {e}");
+                }
+            }
+            return;
+        }
+
+        let mut session = if self.args.synctest {
+            SessionBuilder::new()
+                .with_num_players(2)
+                .with_input_delay(self.args.input_delay)
+                .with_rollback_window(64)
+                .with_desync_detection(DesyncDetection::On { interval: 60 })
+                .with_schedule(Self::build_schedule())
+                .start_synctest_session()
+        } else {
+            SessionBuilder::new()
+                .with_num_players(1)
+                .with_input_delay(self.args.input_delay)
+                .with_rollback_window(64)
+                .with_desync_detection(DesyncDetection::On { interval: 60 })
+                .with_schedule(Self::build_schedule())
+                .start_synctest_session()
+        };
+
+        register_game_components(session.registry_mut());
+
+        let scene_root = session.world_mut().spawn(());
+        session
+            .world_mut()
+            .add_component(scene_root, RenderQueue::default());
+
+        let local_player =
+            Self::spawn_player(&mut session, 0, [-0.75, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]);
+        session.world_mut().add_component(
+            scene_root,
+            Camera {
+                mode: rend3::camera::CameraMode::follow(local_player, [0.0, 3.0, 5.0]),
+            },
+        );
+
+        if self.args.synctest {
+            Self::spawn_player(&mut session, 1, [0.75, 0.0, -0.8], [1.0, 0.0, 0.0, 1.0]);
+            self.last_event = format!("Synctest started (delay={})", self.args.input_delay);
+        } else {
+            self.last_event = "Local session started".to_string();
+        }
+
+        self.scene_root = Some(scene_root);
+        self.local_player = Some(local_player);
+        self.game_session = Some(session);
     }
 
-    fn window_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        _id: WindowId,
-        event: WindowEvent,
-    ) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let Some(ref mut gui) = self.gui {
+            gui.handle_event(&event);
+        }
+
         match event {
             WindowEvent::CloseRequested => {
+                if let Some(ref mut client) = self.net_client {
+                    client.disconnect();
+                }
                 event_loop.exit();
             }
+            WindowEvent::Resized(_) => {
+                if let Some(ref renderer) = self.renderer {
+                    if let Some(window) = &self.window {
+                        renderer.borrow_mut().recreate_swapchain(window).ok();
+                    }
+                }
+            }
             WindowEvent::RedrawRequested => {
+                let now = Instant::now();
+                let delta_ms = self
+                    .last_frame_instant
+                    .map(|t| now.duration_since(t).as_secs_f32() * 1000.0)
+                    .unwrap_or(16.6667);
+                self.last_frame_instant = Some(now);
+                self.fps_counter.record(delta_ms);
+
+                self.accumulator += delta_ms / 1000.0;
+                const FIXED_DT: f32 = 1.0 / 60.0;
+
+                if let Some(ref mut client) = self.net_client {
+                    for ev in client.poll_events() {
+                        match ev {
+                            ClientEvent::Connected { .. } => {
+                                self.last_event = "Connected to server".to_string();
+                            }
+                            ClientEvent::Disconnected { reason } => {
+                                self.last_event = format!("Disconnected: {reason}");
+                            }
+                            ClientEvent::ReceivedInputs { .. } => {}
+                            ClientEvent::ChecksumRequest { .. } => {}
+                        }
+                    }
+                    self.last_rtt = client.rtt_ms();
+                    if client.is_connected() {
+                        let dir = direction(self.current_input as u8);
+                        let input = PlayerInput {
+                            buttons: self.current_input,
+                            analog_x: dir.0,
+                            analog_y: dir.1,
+                        };
+                        client.send_inputs(self.local_frame, input);
+                        self.local_frame += 1;
+                    }
+                }
+
+                let mut simulation_steps = 0;
+                while self.accumulator >= FIXED_DT {
+                    if let Some(ref mut session) = self.game_session {
+                        let inputs = FrameInputs {
+                            frame: session.current_frame(),
+                            local: PlayerInput {
+                                buttons: self.current_input,
+                                analog_x: 0.0,
+                                analog_y: 0.0,
+                            },
+                            remote: vec![],
+                        };
+                        let result = session.advance_frame(&inputs);
+                        if !result.events.is_empty() {
+                            self.synctest_events = result.events;
+                        }
+                        self.last_event = format!(
+                            "Session frame={} rollbacks={} desync={}",
+                            result.frame, result.rollback_count, result.desync_detected
+                        );
+                    }
+
+                    if let Some(ref mut session) = self.ggrs_session {
+                        session.poll_remote_clients();
+                        session.add_local_input(
+                            0,
+                            PlayerInput {
+                                buttons: self.current_input,
+                                analog_x: 0.0,
+                                analog_y: 0.0,
+                            },
+                        );
+                        let result = session.advance_frame();
+                        if !result.events.is_empty() {
+                            self.synctest_events = result.events;
+                        }
+                        self.last_event = format!(
+                            "P2P frame={} rollbacks={} desync={} players={}",
+                            result.frame,
+                            result.rollback_count,
+                            result.desync_detected,
+                            session.player_count()
+                        );
+                    }
+
+                    self.accumulator -= FIXED_DT;
+                    simulation_steps += 1;
+                    if simulation_steps >= 5 {
+                        // Avoid spiral of death if rendering falls behind.
+                        self.accumulator = 0.0;
+                        break;
+                    }
+                }
+
                 if let Some(ref renderer) = self.renderer {
                     let mut r = renderer.borrow_mut();
 
-                    let aspect = WIDTH as f32 / HEIGHT as f32;
+                    if let Some(ref mut gui) = self.gui {
+                        if let Some(window) = &self.window {
+                            let ui = gui.new_frame(window);
+                            ui.window("Debug Info")
+                                .size([320.0, 260.0], imgui::Condition::FirstUseEver)
+                                .build(|| {
+                                    ui.text("Hello from ImGui!");
+                                    ui.separator();
+                                    ui.text(format!("FPS: {:.1}", self.fps_counter.fps()));
+                                    ui.text(format!(
+                                        "Frame time: {:.2} ms",
+                                        self.fps_counter.avg_ms()
+                                    ));
+                                    if self.last_gpu_time_supported {
+                                        ui.text(format!(
+                                            "GPU time: {:.2} ms",
+                                            self.last_gpu_time_ms
+                                        ));
+                                    }
+                                    ui.plot_lines("##frame_time", self.fps_counter.plot_data())
+                                        .graph_size([280.0, 60.0])
+                                        .build();
+                                    ui.separator();
+                                    let state = self
+                                        .net_client
+                                        .as_ref()
+                                        .map_or("Offline".to_string(), |c| {
+                                            format!("{:?}", c.state())
+                                        });
+                                    ui.text(format!("Net: {state}"));
+                                    ui.text(format!("RTT: {:.1} ms", self.last_rtt));
+                                    ui.text(format!("Frame: {}", self.local_frame));
+                                    ui.text(format!("Input: {:05b}", self.current_input));
+                                    if let Some(ref session) = self.game_session {
+                                        ui.text(format!(
+                                            "Session frame: {}",
+                                            session.current_frame()
+                                        ));
+                                        ui.text(format!("Players: {}", session.player_count()));
+                                    }
+                                    if let Some(ref session) = self.ggrs_session {
+                                        ui.text(format!("P2P frame: {}", session.current_frame()));
+                                        ui.text(format!("P2P players: {}", session.player_count()));
+                                        if let Some(state) = session.state() {
+                                            ui.text(format!("P2P state: {state:?}"));
+                                        }
+                                    }
+                                    ui.separator();
+                                    ui.text(&self.last_event);
+                                });
+                        }
+                    }
 
-                    let model = Matrix4::from_angle_y(cgmath::Rad(self.rotation));
+                    let mut scene = Scene::default();
 
-                    let eye = Point3::new(
-                        self.distance * self.theta.sin() * self.phi.cos(),
-                        self.distance * self.phi.sin(),
-                        self.distance * self.theta.cos() * self.phi.cos(),
-                    );
-                    let view =
-                        Matrix4::look_at_rh(eye, Point3::new(0.0, 0.0, 0.0), Vector3::new(0.0, 1.0, 0.0));
-                    let proj = perspective(Deg(45.0), aspect, 0.1, 10.0);
+                    scene.lights.push(Light {
+                        position: [5.0, 10.0, 5.0],
+                        color: [1.0, 0.95, 0.85],
+                        intensity: 1.5,
+                        light_type: LightType::Directional,
+                        casts_shadows: true,
+                    });
+                    scene.lights.push(Light {
+                        position: [-2.0, 2.0, -1.0],
+                        color: [0.2, 0.25, 0.6],
+                        intensity: 0.6,
+                        light_type: LightType::Point,
+                        casts_shadows: false,
+                    });
 
-                    r.render_frame(&model, &view, &proj);
+                    if let Some(world) = self.active_world() {
+                        if let Some(root) = self.scene_root {
+                            if let Some(queue) = world.get::<RenderQueue>(root) {
+                                scene.renderables.clone_from(&queue.renderables);
+                            }
+                        }
+                    }
+
+                    let camera = if let Some(world) = self.active_world() {
+                        if let Some(root) = self.scene_root {
+                            world
+                                .get::<Camera>(root)
+                                .map(|cam| CameraParams::from_mode(&cam.mode))
+                                .unwrap_or_default()
+                        } else {
+                            CameraParams::default()
+                        }
+                    } else {
+                        CameraParams::default()
+                    };
+
+                    if let Some(window) = &self.window {
+                        let frame_result =
+                            r.render_frame(window, &scene, &camera, self.gui.as_mut());
+                        self.last_gpu_time_supported = r.gpu_timestamps_supported();
+                        self.last_gpu_time_ms = frame_result.gpu_time_us as f32 / 1000.0;
+                    }
                 }
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    let step = 0.1;
+                    let pressed = event.state == ElementState::Pressed;
                     match code {
-                        KeyCode::ArrowLeft => self.theta -= step,
-                        KeyCode::ArrowRight => self.theta += step,
-                        KeyCode::ArrowUp => self.phi = (self.phi + step).min(1.5),
-                        KeyCode::ArrowDown => self.phi = (self.phi - step).max(-1.5),
-                        KeyCode::KeyZ => self.distance = (self.distance - 0.3).max(1.0),
-                        KeyCode::KeyX => self.distance = (self.distance + 0.3).min(20.0),
-                        KeyCode::KeyC => self.rotation += step,
-                        KeyCode::KeyV => self.rotation -= step,
+                        KeyCode::F11 if pressed => {
+                            if let Some(window) = &self.window {
+                                if window.fullscreen().is_some() {
+                                    window.set_fullscreen(None);
+                                } else {
+                                    window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                                }
+                            }
+                        }
+                        KeyCode::KeyW => {
+                            self.current_input = apply_bit(self.current_input, INPUT_UP, pressed);
+                        }
+                        KeyCode::KeyS => {
+                            self.current_input = apply_bit(self.current_input, INPUT_DOWN, pressed);
+                        }
+                        KeyCode::KeyA => {
+                            self.current_input = apply_bit(self.current_input, INPUT_LEFT, pressed);
+                        }
+                        KeyCode::KeyD => {
+                            self.current_input =
+                                apply_bit(self.current_input, INPUT_RIGHT, pressed);
+                        }
+                        KeyCode::Space => {
+                            self.current_input = apply_bit(self.current_input, INPUT_FIRE, pressed);
+                        }
                         _ => {}
                     }
                 }
@@ -107,15 +602,28 @@ impl ApplicationHandler for App {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(ref mut client) = self.net_client {
+            client.disconnect();
+        }
+        if let Some(ref renderer) = self.renderer {
+            let r = renderer.borrow();
+            if let Some(ref mut gui) = self.gui {
+                unsafe {
+                    r.destroy_imgui_overlay(gui);
+                }
+            }
+        }
         self.renderer.take();
+        self.gui.take();
     }
 }
 
 fn main() {
     engine_core::init_logging();
 
+    let args = CliArgs::parse_or_default();
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
+    let mut app = App::new(args);
     event_loop.run_app(&mut app).unwrap();
 }

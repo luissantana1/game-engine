@@ -14,3 +14,7 @@ ecs-core = { path = "../ecs-core" }
 thiserror.workspace = true
 tracing.workspace = true
 cgmath = "0.18"
+gltf = "1.4"
+image = "0.25"
+imgui = { version = "0.12", features = ["docking"] }
+imgui-winit-support = "0.12"

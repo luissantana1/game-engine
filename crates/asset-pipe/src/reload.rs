@@ -1,5 +1,5 @@
-use crate::error::AssetError;
 use crate::AssetServer;
+use crate::error::AssetError;
 use mod_loader::overlay::AssetOverlay;
 
 impl AssetServer {

@@ -1,9 +1,14 @@
 pub mod error;
-pub mod world;
 pub mod snapshot;
+pub mod world;
 
 use serde::{Deserialize, Serialize};
+use std::any::TypeId;
 use std::collections::HashMap;
+use std::marker::PhantomData;
+use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Unique identifier for an entity in the ECS world.
 pub type EntityId = u64;
@@ -19,6 +24,51 @@ pub trait ComponentBundle: 'static + Send + Sync {}
 
 impl<T: 'static + Send + Sync> Component for T {}
 impl<T: 'static + Send + Sync> ComponentBundle for T {}
+
+/// Iterator over entities with a specific component type.
+pub struct QueryIter<'a, T> {
+    archetype_index: usize,
+    entity_index: usize,
+    archetypes: &'a [Archetype],
+    type_id: ComponentTypeId,
+    _phantom: PhantomData<&'a T>,
+}
+
+impl<'a, T: Component> Iterator for QueryIter<'a, T> {
+    type Item = (EntityId, &'a T);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.archetype_index < self.archetypes.len() {
+            let arch = &self.archetypes[self.archetype_index];
+            if arch.component_types.contains(&self.type_id)
+                && self.entity_index < arch.entities.len()
+            {
+                let entity_id = arch.entities[self.entity_index];
+                if let Some(col) = arch.columns.get(&self.type_id) {
+                    let bytes = &col[self.entity_index];
+                    let component = unsafe { &*(bytes.as_ptr().cast::<T>()) };
+                    self.entity_index += 1;
+                    return Some((entity_id, component));
+                }
+            }
+            self.archetype_index += 1;
+            self.entity_index = 0;
+        }
+        None
+    }
+}
+
+/// Global registry mapping TypeId → ComponentTypeId for runtime component identification.
+static COMPONENT_TYPE_REGISTRY: LazyLock<Mutex<HashMap<TypeId, ComponentTypeId>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static NEXT_TYPE_ID: AtomicU32 = AtomicU32::new(1);
+
+pub fn type_to_component_id<T: 'static>() -> ComponentTypeId {
+    let type_id = TypeId::of::<T>();
+    let mut map = COMPONENT_TYPE_REGISTRY.lock().unwrap();
+    *map.entry(type_id)
+        .or_insert_with(|| NEXT_TYPE_ID.fetch_add(1, Ordering::Relaxed))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntityMeta {
@@ -61,6 +111,7 @@ pub struct ArchetypeSnapshot {
     pub component_types: Vec<ComponentTypeId>,
     pub column_data: Vec<Vec<u8>>,
     pub entity_count: u32,
+    pub entity_ids: Vec<EntityId>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,4 +119,7 @@ pub struct WorldSnapshot {
     pub frame: u64,
     pub archetype_data: Vec<ArchetypeSnapshot>,
     pub checksum: u64,
+    pub next_id: u64,
+    pub next_archetype_id: ArchetypeId,
+    pub entity_metadata: Vec<EntityMeta>,
 }

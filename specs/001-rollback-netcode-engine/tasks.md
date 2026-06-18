@@ -8,6 +8,8 @@ description: "Task list for Rollback Netcode Engine feature implementation"
 
 **Input**: Design documents from `specs/001-rollback-netcode-engine/`
 
+**Last updated**: 2026-06-17 — Checkboxes reflect current codebase state. See [master roadmap](../000-master-roadmap/tasks.md) for consolidated view across all specs.
+
 **Prerequisites**: plan.md (required), spec.md (required for user stories), research.md, data-model.md, contracts/
 
 **Tests**: Tests are MANDATORY per the project constitution. Every user story MUST include tests before implementation. Unit tests, integration tests, and property-based tests MUST be included where applicable. Benchmarks MUST accompany performance-sensitive code paths.
@@ -69,10 +71,10 @@ description: "Task list for Rollback Netcode Engine feature implementation"
 ### Implementation for User Story 1
 
 - [x] T013 [P] [US1] Create `Renderer` struct and `RenderConfig` initialization in `crates/rend3/src/lib.rs`
-- [x] T014 [P] [US1] Implement `Mesh` creation and GPU buffer upload in `crates/rend3/src/mesh.rs`
-- [x] T015 [P] [US1] Implement `Camera` params and `Light` types (directional, point) in `crates/rend3/src/camera.rs` and `crates/rend3/src/light.rs`
-- [x] T016 [US1] Implement `Scene` struct and `render_frame` with draw call dispatch in `crates/rend3/src/renderer.rs` (depends on T013-T015)
-- [x] T017 [US1] Implement GLTF 2.0 mesh loading in `crates/rend3/src/gltf_loader.rs`
+- [~] T014 [P] [US1] Implement `Mesh` creation and GPU buffer upload in `crates/rend3/src/mesh.rs` — MeshHandle/MeshData defined, generate_cube_mesh() exists, but NO dynamic GPU upload (renderer uses hardcoded CUBE_VERTICES). See 000 T-101.
+- [~] T015 [P] [US1] Implement `Camera` params and `Light` types in `crates/rend3/src/camera.rs` and `crates/rend3/src/light.rs` — Structs defined, but CameraParams lacks view_matrix()/projection_matrix(). See 000 T-104.
+- [~] T016 [US1] Implement `Scene` struct and `render_frame` with draw call dispatch in `crates/rend3/src/renderer.rs` — Scene/Renderable defined but render_frame ignores them (takes raw matrix slices). See 000 T-103.
+- [~] T017 [US1] Implement GLTF 2.0 mesh loading in `crates/rend3/src/gltf_loader.rs` — Stub only (returns ResourceNotFound). See 000 T-107.
 - [x] T018 [US1] Add `rend3-example` binary showing a rotating lit cube in `crates/rend3/examples/rend3-example.rs`
 
 **Checkpoint**: At this point, User Story 1 should be fully functional and testable independently
@@ -97,7 +99,7 @@ description: "Task list for Rollback Netcode Engine feature implementation"
 - [x] T023 [P] [US2] Implement `Peer` and `PeerInfo` types with connection state in `crates/rollback-net/src/peer.rs`
 - [x] T024 [P] [US2] Implement frame input buffer with delay queue in `crates/rollback-net/src/input_buffer.rs`
 - [x] T025 [US2] Implement state history ring buffer with save/load in `crates/rollback-net/src/state_history.rs` (depends on T007)
-- [x] T026 [US2] Implement `advance_frame` with rollback correction logic in `crates/rollback-net/src/simulation.rs` (depends on T022-T025)
+- [~] T026 [US2] Implement `advance_frame` with rollback correction logic in `crates/rollback-net/src/simulation.rs` — Placeholder: increments counter, pushes dummy state. No real deterministic sim. See 000 T-202.
 - [x] T027 [US2] Add `rollback-test` binary for two-terminal testing in `crates/rollback-net/examples/rollback-test.rs`
 
 **Checkpoint**: At this point, User Stories 1 AND 2 should both work independently
@@ -121,7 +123,7 @@ description: "Task list for Rollback Netcode Engine feature implementation"
 - [x] T031 [P] [US3] Implement `AssetOverlay` with priority sorting in `crates/mod-loader/src/overlay.rs`
 - [x] T032 [P] [US3] Implement `resolve_asset` with fallback chain in `crates/mod-loader/src/resolver.rs`
 - [x] T033 [US3] Implement `AssetServer` with base path and mod overlay registration in `crates/asset-pipe/src/lib.rs` (depends on T030-T032)
-- [x] T034 [US3] Implement mesh and texture loading from file in `crates/asset-pipe/src/loader.rs`
+- [~] T034 [US3] Implement mesh and texture loading from file in `crates/asset-pipe/src/loader.rs` — Reads raw bytes only; no actual mesh parsing or GPU upload. See 000 T-002.
 - [x] T035 [US3] Implement `reload_overlay` for hot-reload support in `crates/asset-pipe/src/reload.rs`
 
 **Checkpoint**: All user stories should now be independently functional

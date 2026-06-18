@@ -1,0 +1,152 @@
+use cgmath::{Matrix4, Quaternion, Vector3};
+use rend3::Renderable;
+use rend3::camera::CameraMode;
+
+/// Local-space transform for an entity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform {
+    pub position: [f32; 3],
+    /// Quaternion stored as `[x, y, z, w]`.
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+}
+
+impl Transform {
+    pub fn new(position: [f32; 3]) -> Self {
+        Self {
+            position,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        }
+    }
+
+    pub fn to_matrix(&self) -> [[f32; 4]; 4] {
+        let scale = Matrix4::from_nonuniform_scale(self.scale[0], self.scale[1], self.scale[2]);
+        let rotation: Matrix4<f32> = Quaternion::new(
+            self.rotation[3],
+            self.rotation[0],
+            self.rotation[1],
+            self.rotation[2],
+        )
+        .into();
+        let translation = Matrix4::from_translation(Vector3::new(
+            self.position[0],
+            self.position[1],
+            self.position[2],
+        ));
+        (translation * rotation * scale).into()
+    }
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self::new([0.0, 0.0, 0.0])
+    }
+}
+
+/// Marks an entity as a rollback player and stores its ggrs player handle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Player {
+    pub handle: usize,
+}
+
+/// Normalized input direction in the X/Z plane.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct MoveDir {
+    pub dir: [f32; 2],
+}
+
+/// Linear velocity in units per second.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Velocity {
+    pub velocity: [f32; 3],
+}
+
+/// Reference to a mesh asset plus material overrides.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshRef {
+    pub mesh_handle: u64,
+    pub base_color: [f32; 4],
+    pub metallic: f32,
+    pub roughness: f32,
+}
+
+impl Default for MeshRef {
+    fn default() -> Self {
+        Self {
+            mesh_handle: rend3::renderer::DEFAULT_CUBE_HANDLE,
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            metallic: 0.0,
+            roughness: 0.5,
+        }
+    }
+}
+
+/// Camera configuration attached to the scene singleton.
+#[derive(Clone, Debug)]
+pub struct Camera {
+    pub mode: CameraMode,
+}
+
+/// Output queue populated by `world_to_renderables_system` and consumed by the
+/// renderer each frame.
+#[derive(Clone, Debug, Default)]
+pub struct RenderQueue {
+    pub renderables: Vec<Renderable>,
+}
+
+/// Registers all game component types with a rollback registry.
+pub fn register_game_components(registry: &mut rollback_net::registry::RollbackRegistry) {
+    registry.register_with_copy::<Transform>();
+    registry.register_default_checksum::<Transform>();
+
+    registry.register_with_copy::<Player>();
+    registry.register_default_checksum::<Player>();
+
+    registry.register_with_copy::<MoveDir>();
+    registry.register_default_checksum::<MoveDir>();
+
+    registry.register_with_copy::<Velocity>();
+    registry.register_default_checksum::<Velocity>();
+
+    registry.register_with_clone::<MeshRef>();
+    registry.register_default_checksum::<MeshRef>();
+
+    registry.register_with_clone::<Camera>();
+    registry.register_default_checksum::<Camera>();
+
+    registry.register_with_clone::<RenderQueue>();
+    // RenderQueue is derived from Transform + MeshRef each frame, so it does
+    // not need to contribute to the deterministic game-state checksum.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_transform_default() {
+        let t = Transform::default();
+        assert_eq!(t.position, [0.0, 0.0, 0.0]);
+        assert_eq!(t.scale, [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn test_transform_to_matrix_translation() {
+        let t = Transform::new([1.0, 2.0, 3.0]);
+        let m: Matrix4<f32> = t.to_matrix().into();
+        assert_eq!(m.w, cgmath::Vector4::new(1.0, 2.0, 3.0, 1.0));
+    }
+
+    #[test]
+    fn test_player_component() {
+        let p = Player { handle: 0 };
+        assert_eq!(p.handle, 0);
+    }
+
+    #[test]
+    fn test_mesh_ref_default_is_cube() {
+        let m = MeshRef::default();
+        assert_eq!(m.mesh_handle, rend3::renderer::DEFAULT_CUBE_HANDLE);
+    }
+}
