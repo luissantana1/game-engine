@@ -28,17 +28,12 @@
 ## Phase 4: Game Systems
 
 - [ ] T-404 [4] [003] Camera follow: snap to local player (non-rollback) (`engine-core/src/systems.rs`) → — | ExtrBevy pt2
-- [ ] T-405 [4] [003] Combat: bullets, collision, kill/despawn (`engine-core/src/systems.rs`) → T-204 | ExtrBevy pt3
-- [ ] T-406 [4] [003] Scoring + respawn + rounds (`engine-core/src/systems.rs`) → T-405 | ExtrBevy pt4
-- [ ] T-407 [4] [003] Deterministic RNG: seeded PRNG (`rollback-net/src/rng.rs`) → T-202 | ExtrBevy pt5
-- [ ] T-408 [4] [003] Sprite animation: animation state machine in rollback (`engine-core/src/animation.rs`) → T-204 | ExtrBevy pt6
 
 ## Task Dependencies
 
 ```
 T-001 ──► T-202 ──► T-203
                 ──► T-204 ──► T-205 ──► T-207 ──► T-208
-                ──► T-405 ──► T-406
                 ──► T-409 ──► T-410 ──► T-401 ──► T-403
                               T-402 ──► T-403
 ```

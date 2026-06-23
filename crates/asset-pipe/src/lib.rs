@@ -124,7 +124,7 @@ mod tests {
         });
 
         let json_bytes = serde_json::to_vec(&json).unwrap();
-        let json_padded_len = ((json_bytes.len() + 3) / 4) * 4;
+        let json_padded_len = json_bytes.len().div_ceil(4) * 4;
         let mut json_padded = json_bytes.clone();
         json_padded.resize(json_padded_len, 0x20);
 

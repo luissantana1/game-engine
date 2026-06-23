@@ -288,25 +288,23 @@ impl GameSession {
     fn detect_desync(&mut self, events: &mut Vec<GgrsEvent>) -> FrameResult {
         let mut desync_detected = false;
 
-        if let DesyncDetection::On { interval } = &self.desync_detection {
-            if self.current_frame > 0 && self.current_frame % *interval as u64 == 0 {
-                let world_checksum = self
-                    .world
-                    .save_snapshot_with_checksum(
-                        self.current_frame,
-                        &self.registry.world_checksum_fn(),
-                    )
-                    .checksum;
-                if let Some(entry) = self.state_history.latest() {
-                    if entry.checksum != world_checksum {
-                        desync_detected = true;
-                        events.push(GgrsEvent::DesyncDetected {
-                            frame: self.current_frame,
-                            local_checksum: world_checksum,
-                            remote_checksum: entry.checksum,
-                        });
-                    }
-                }
+        if let DesyncDetection::On { interval } = &self.desync_detection
+            && self.current_frame > 0
+            && self.current_frame.is_multiple_of(*interval as u64)
+        {
+            let world_checksum = self
+                .world
+                .save_snapshot_with_checksum(self.current_frame, &self.registry.world_checksum_fn())
+                .checksum;
+            if let Some(entry) = self.state_history.latest()
+                && entry.checksum != world_checksum
+            {
+                desync_detected = true;
+                events.push(GgrsEvent::DesyncDetected {
+                    frame: self.current_frame,
+                    local_checksum: world_checksum,
+                    remote_checksum: entry.checksum,
+                });
             }
         }
 

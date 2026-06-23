@@ -94,16 +94,15 @@ pub fn camera_follow_system(world: &mut World, _inputs: &FrameInputs, _meta: &Fr
                 .map(|t| t.position)
                 .unwrap_or([0.0, 0.0, 0.0]);
 
-            if let Some(camera) = world.get_mut::<Camera>(camera_id) {
-                if let rend3::camera::CameraMode::Follow {
+            if let Some(camera) = world.get_mut::<Camera>(camera_id)
+                && let rend3::camera::CameraMode::Follow {
                     ref mut current_target,
                     ..
                 } = camera.mode
-                {
-                    let t = (lerp_speed * FIXED_DT).clamp(0.0, 1.0);
-                    for i in 0..3 {
-                        current_target[i] += (target_pos[i] - current_target[i]) * t;
-                    }
+            {
+                let t = (lerp_speed * FIXED_DT).clamp(0.0, 1.0);
+                for i in 0..3 {
+                    current_target[i] += (target_pos[i] - current_target[i]) * t;
                 }
             }
         }

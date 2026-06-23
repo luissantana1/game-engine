@@ -40,10 +40,6 @@ Every task → source spec + external guide.
 | T-402 | — | — | ✓ | — | — | pt1 session |
 | T-403 | — | — | ✓ | — | — | pt1 p2p |
 | T-404 | — | — | ✓ | — | — | pt2 cam follow |
-| T-405 | — | — | ✓ | — | — | pt3 bullets |
-| T-406 | — | — | ✓ | — | — | pt4 scoring |
-| T-407 | — | — | ✓ | — | — | pt5 rng |
-| T-408 | — | — | ✓ | — | — | pt6 anim |
 | T-501 | ALL | — | — | — | — | — |
 | T-502 | US3 | — | — | — | — | — |
 | T-503 | — | — | — | — | — | pt3.5 clap |
@@ -106,10 +102,6 @@ Every task → source spec + external guide.
 | T-402 | `rollback-net/src/session.rs` | Yes |
 | T-403 | `rollback-net/src/session.rs` | Yes |
 | T-404 | `engine-core/src/systems.rs` | Yes |
-| T-405 | `engine-core/src/systems.rs` | Yes |
-| T-406 | `engine-core/src/systems.rs` | Yes |
-| T-407 | `rollback-net/src/rng.rs` | Yes |
-| T-408 | `engine-core/src/animation.rs` | Yes |
 | T-501 | `engine-core/src/main.rs` | No |
 | T-502 | `engine-core/src/` | No |
 | T-503 | `engine-core/src/args.rs` | No |

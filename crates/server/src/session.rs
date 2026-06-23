@@ -141,10 +141,10 @@ impl MatchSession {
             }
             Packet::Ping(nonce) => {
                 let pong = Packet::Pong(nonce);
-                if let Some(peer) = self.peers.get(&peer_id) {
-                    if let Ok(bytes) = rollback_net::serialize_packet(&pong) {
-                        transport.send_to(&bytes, peer.addr).ok();
-                    }
+                if let Some(peer) = self.peers.get(&peer_id)
+                    && let Ok(bytes) = rollback_net::serialize_packet(&pong)
+                {
+                    transport.send_to(&bytes, peer.addr).ok();
                 }
             }
             Packet::Pong(nonce) => {

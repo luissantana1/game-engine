@@ -104,24 +104,19 @@ impl GameServer {
         events.extend(self.check_session_timeouts());
 
         let mut buf = [0u8; 4096];
-        loop {
-            match self.transport.recv_from(&mut buf) {
-                Ok((len, addr)) => {
-                    self.bytes_received += len as u64;
-                    self.packets_received += 1;
-                    let data = &buf[..len];
-                    match deserialize_packet(data) {
-                        Ok(packet) => {
-                            if let Some(mut packet_events) = self.handle_packet(packet, addr) {
-                                events.append(&mut packet_events);
-                            }
-                        }
-                        Err(e) => {
-                            tracing::warn!("invalid packet from {addr}: {e}");
-                        }
+        while let Ok((len, addr)) = self.transport.recv_from(&mut buf) {
+            self.bytes_received += len as u64;
+            self.packets_received += 1;
+            let data = &buf[..len];
+            match deserialize_packet(data) {
+                Ok(packet) => {
+                    if let Some(mut packet_events) = self.handle_packet(packet, addr) {
+                        events.append(&mut packet_events);
                     }
                 }
-                Err(_) => break,
+                Err(e) => {
+                    tracing::warn!("invalid packet from {addr}: {e}");
+                }
             }
         }
 
@@ -271,15 +266,12 @@ impl GameServer {
         self.sessions.retain_mut(|session| {
             let timeout_events = session.check_timeouts(disconnect_timeout);
             for event in timeout_events {
-                match event {
-                    SessionEvent::PlayerDisconnected { peer_id, reason } => {
-                        events.push(ServerEvent::PlayerDisconnected {
-                            session_id: session.id(),
-                            peer_id,
-                            reason,
-                        });
-                    }
-                    _ => {}
+                if let SessionEvent::PlayerDisconnected { peer_id, reason } = event {
+                    events.push(ServerEvent::PlayerDisconnected {
+                        session_id: session.id(),
+                        peer_id,
+                        reason,
+                    });
                 }
             }
 

@@ -108,44 +108,18 @@ fn move_players(
     mut players: Query<(&mut Transform, &Player)>,
 );
 
-/// Fire bullets on input press.
-fn fire_bullets(
-    mut commands: Commands,
-    inputs: Res<PlayerInputs<Config>>,
-    mut players: Query<(&Transform, &Player, &mut BulletReady, &MoveDir)>,
-);
-
-/// Move bullets along their direction.
-fn move_bullets(
-    mut bullets: Query<(&mut Transform, &MoveDir), With<Bullet>>,
-);
-
-/// Detect bullet-player collisions and despawn players.
-fn kill_players(
-    mut commands: Commands,
-    players: Query<(Entity, &Transform), (With<Player>, Without<Bullet>)>,
-    bullets: Query<&Transform, With<Bullet>>,
-);
 ```
 
-## System Ordering (critically important for determinism)
+## System Ordering
 
 ```rust
 // In GgrsSchedule:
 // 1. move_players
-// 2. reload_bullet
-// 3. fire_bullets (after move_players, after reload_bullet)
-// 4. move_bullets (after fire_bullets)
-// 5. kill_players (after move_bullets, after move_players)
 
 .add_systems(
     GgrsSchedule,
     (
         move_players,
-        reload_bullet,
-        fire_bullets.after(move_players).after(reload_bullet),
-        move_bullets.after(fire_bullets),
-        kill_players.after(move_bullets).after(move_players),
     ),
 );
 ```

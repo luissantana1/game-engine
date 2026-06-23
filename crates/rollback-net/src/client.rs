@@ -146,10 +146,10 @@ impl ClientSession {
             .unwrap_or_default()
             .as_nanos() as u64;
         let packet = Packet::Ping(nonce);
-        if let Ok(bytes) = serialize_packet(&packet) {
-            if self.transport.send_to(&bytes, self.server_addr).is_ok() {
-                self.pending_ping = Some((nonce, Instant::now()));
-            }
+        if let Ok(bytes) = serialize_packet(&packet)
+            && self.transport.send_to(&bytes, self.server_addr).is_ok()
+        {
+            self.pending_ping = Some((nonce, Instant::now()));
         }
     }
 
@@ -186,11 +186,11 @@ impl ClientSession {
                 None
             }
             Packet::Pong(nonce) => {
-                if let Some((expected, sent_at)) = self.pending_ping {
-                    if nonce == expected {
-                        self.rtt_ms = sent_at.elapsed().as_secs_f64() * 1000.0;
-                        self.pending_ping = None;
-                    }
+                if let Some((expected, sent_at)) = self.pending_ping
+                    && nonce == expected
+                {
+                    self.rtt_ms = sent_at.elapsed().as_secs_f64() * 1000.0;
+                    self.pending_ping = None;
                 }
                 None
             }

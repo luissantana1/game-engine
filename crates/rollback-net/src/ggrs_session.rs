@@ -66,8 +66,8 @@ impl Config for GgrsConfig {
 /// Wraps either a ggrs synctest or a ggrs P2P session and drives the rollback
 /// schedule against the ECS world.
 pub enum GgrsSessionVariant {
-    SyncTest(ggrs::SyncTestSession<GgrsConfig>),
-    P2P(ggrs::P2PSession<GgrsConfig>),
+    SyncTest(Box<ggrs::SyncTestSession<GgrsConfig>>),
+    P2P(Box<ggrs::P2PSession<GgrsConfig>>),
 }
 
 /// Game session backed by ggrs (synctest or P2P).
@@ -106,7 +106,7 @@ impl GgrsGameSession {
         })?;
 
         Ok(Self {
-            session: GgrsSessionVariant::SyncTest(session),
+            session: GgrsSessionVariant::SyncTest(Box::new(session)),
             world: World::new(),
             schedule,
             registry,
@@ -137,7 +137,7 @@ impl GgrsGameSession {
             })?;
 
         Ok(Self {
-            session: GgrsSessionVariant::P2P(session),
+            session: GgrsSessionVariant::P2P(Box::new(session)),
             world: World::new(),
             schedule,
             registry,

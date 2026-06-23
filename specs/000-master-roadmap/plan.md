@@ -115,10 +115,6 @@
 | T-402 | SessionBuilder: `with_num_players()`, `with_input_delay()` | `rollback-net/src/session.rs` | T-206 | Extr Bevy pt 1 |
 | T-403 | P2P session: `start_p2p_session(channel)` | `rollback-net/src/session.rs` | T-401, T-402 | Extr Bevy pt 1 |
 | T-404 | Camera follow (non-rollback, render-only system) | `engine-core/src/systems.rs` | T-103 | Extr Bevy pt 2 |
-| T-405 | Bullet system + collision detection | `engine-core/src/systems.rs` | T-204 | Extr Bevy pt 3 |
-| T-406 | Scoring + respawn + round management | `engine-core/src/systems.rs` | T-405 | Extr Bevy pt 4 |
-| T-407 | Deterministic RNG for procedural generation | `rollback-net/src/rng.rs` | T-202 | Extr Bevy pt 5 |
-| T-408 | Sprite animation in rollback schedule | `engine-core/src/animation.rs` | T-204 | Extr Bevy pt 6 |
 
 ### Spec 004 — Network Transport Layer
 

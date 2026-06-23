@@ -48,13 +48,9 @@ T-001 (restore_snapshot)
             │
             ├──► T-204 (add_rollback)
             │       │
-            │       ├──► T-205 (component registration)
-            │       │       │
-            │       │       └──► T-207 (checksums)
-            │       │
-            │       └──► T-405 (bullets + collision)
+            │       └──► T-205 (component registration)
             │               │
-            │               └──► T-406 (scoring + respawn)
+            │               └──► T-207 (checksums)
             │
             └──► T-401 (WebRTC/UDP transport)
                     │
@@ -104,8 +100,6 @@ All phases ──► T-501 (integration) ──► T-502..T-507
 The longest dependency chain (minimum time to Phase 5):
 
 ```
-T-001 → T-202 → T-204 → T-405 → T-406
-                T-204 → T-205 → T-207
 T-101 → T-103 → T-106 → T-501
                 T-103 → T-301
 T-101 → T-107 → T-306
@@ -131,7 +125,5 @@ These tracks can be worked on simultaneously:
 | T-305 camera modes | T-401 transport | |
 | T-307 scene graph | T-403 p2p session | |
 | T-306 GLTF materials | T-404 camera follow | |
-| T-301→T-303 lights | T-405 bullets | |
-| T-304 shadows | T-406 scoring | |
 
 **Converge at**: T-501 (integration)

@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn test_checksum_components_iterator() {
-        let components = vec![vec![1u8, 2, 3, 4], vec![5u8, 6, 7, 8]];
+        let components = [vec![1u8, 2, 3, 4], vec![5u8, 6, 7, 8]];
         let result = checksum_components(components.iter().map(|v| v.as_slice()));
         assert_ne!(result, 0);
     }

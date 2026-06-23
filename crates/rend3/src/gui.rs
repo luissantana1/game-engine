@@ -1,4 +1,8 @@
-#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(
+    clippy::missing_safety_doc,
+    clippy::too_many_arguments,
+    unsafe_op_in_unsafe_fn
+)]
 
 use std::mem::size_of;
 use vulkanalia::prelude::v1_0::*;
@@ -65,7 +69,7 @@ impl ImGuiOverlay {
             graphics_queue,
             fw,
             fh,
-            &font_data,
+            font_data,
         );
 
         let font_image_view = Self::create_image_view(

@@ -35,10 +35,7 @@
 | ID | Task | File(s) | Depends | Guide |
 |----|------|---------|---------|-------|
 | T-404 | Camera follow: snap to local player (non-rollback system) | `engine-core/src/systems.rs` [NEW] | — | ExtrBevy pt2 |
-| T-405 | Combat: bullets (spawn, move, direction), collision detection, kill/despawn | `engine-core/src/systems.rs` | T-204 | ExtrBevy pt3 |
-| T-406 | Scoring + respawn: score tracking, player respawn after delay, round management | `engine-core/src/systems.rs` | T-405 | ExtrBevy pt4 |
-| T-407 | Deterministic RNG: seeded PRNG for procedural generation | `rollback-net/src/rng.rs` [NEW] | T-202 | ExtrBevy pt5 |
-| T-408 | Sprite animation: animation state machine in rollback schedule | `engine-core/src/animation.rs` [NEW] | T-204 | ExtrBevy pt6 |
+
 
 ## Dependency Chain
 
@@ -48,8 +45,7 @@ T-001 (restore_snapshot, 000) ──► T-202 (det advance_frame)
                                      ├──► T-203 (schedule pattern)
                                      ├──► T-204 (add_rollback)
                                      │       │
-                                     │       ├──► T-205 (component reg) ──► T-207 (checksums) ──► T-208 (desync)
-                                     │       └──► T-405 (bullets) ──► T-406 (scoring)
+                                     │       └──► T-205 (component reg) ──► T-207 (checksums) ──► T-208 (desync)
                                      │
                                      └──► T-401 (transport) ──► T-403 (p2p session)
                                                                        │

@@ -1,4 +1,8 @@
-#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(
+    clippy::missing_safety_doc,
+    clippy::too_many_arguments,
+    unsafe_op_in_unsafe_fn
+)]
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
@@ -1454,8 +1458,8 @@ impl Renderer {
     unsafe fn create_light_cull_buffers(&mut self, instance: &Instance) -> Result<(), RenderError> {
         let device = self.device.as_ref().unwrap();
 
-        self.tiles_x = (self.swapchain_extent.width + TILE_SIZE - 1) / TILE_SIZE;
-        self.tiles_y = (self.swapchain_extent.height + TILE_SIZE - 1) / TILE_SIZE;
+        self.tiles_x = self.swapchain_extent.width.div_ceil(TILE_SIZE);
+        self.tiles_y = self.swapchain_extent.height.div_ceil(TILE_SIZE);
 
         let index_count = (self.tiles_x * self.tiles_y * MAX_LIGHTS_PER_TILE) as u64;
         let count_count = (self.tiles_x * self.tiles_y) as u64;
@@ -1978,7 +1982,7 @@ impl Renderer {
         let ptr = device
             .map_memory(staging_mem, 0, size, vk::MemoryMapFlags::empty())
             .unwrap();
-        std::ptr::copy_nonoverlapping(pixels.as_ptr() as *const u8, ptr.cast(), size as usize);
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), ptr.cast(), size as usize);
         device.unmap_memory(staging_mem);
 
         // Image

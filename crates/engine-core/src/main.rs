@@ -353,13 +353,13 @@ impl ApplicationHandler for App {
                 event_loop.exit();
             }
             WindowEvent::Resized(_) => {
-                if let Some(ref renderer) = self.renderer {
-                    if let Some(window) = &self.window {
-                        let new_size = (window.inner_size().width, window.inner_size().height);
-                        if self.last_swapchain_size != Some(new_size) {
-                            self.last_swapchain_size = Some(new_size);
-                            renderer.borrow_mut().recreate_swapchain(window).ok();
-                        }
+                if let Some(ref renderer) = self.renderer
+                    && let Some(window) = &self.window
+                {
+                    let new_size = (window.inner_size().width, window.inner_size().height);
+                    if self.last_swapchain_size != Some(new_size) {
+                        self.last_swapchain_size = Some(new_size);
+                        renderer.borrow_mut().recreate_swapchain(window).ok();
                     }
                 }
             }
@@ -458,57 +458,46 @@ impl ApplicationHandler for App {
                 if let Some(ref renderer) = self.renderer {
                     let mut r = renderer.borrow_mut();
 
-                    if let Some(ref mut gui) = self.gui {
-                        if let Some(window) = &self.window {
-                            let ui = gui.new_frame(window);
-                            ui.window("Debug Info")
-                                .size([320.0, 260.0], imgui::Condition::FirstUseEver)
-                                .build(|| {
-                                    ui.text("Hello from ImGui!");
-                                    ui.separator();
-                                    ui.text(format!("FPS: {:.1}", self.fps_counter.fps()));
-                                    ui.text(format!(
-                                        "Frame time: {:.2} ms",
-                                        self.fps_counter.avg_ms()
-                                    ));
-                                    if self.last_gpu_time_supported {
-                                        ui.text(format!(
-                                            "GPU time: {:.2} ms",
-                                            self.last_gpu_time_ms
-                                        ));
+                    if let Some(ref mut gui) = self.gui
+                        && let Some(window) = &self.window
+                    {
+                        let ui = gui.new_frame(window);
+                        ui.window("Debug Info")
+                            .size([320.0, 260.0], imgui::Condition::FirstUseEver)
+                            .build(|| {
+                                ui.text("Hello from ImGui!");
+                                ui.separator();
+                                ui.text(format!("FPS: {:.1}", self.fps_counter.fps()));
+                                ui.text(format!("Frame time: {:.2} ms", self.fps_counter.avg_ms()));
+                                if self.last_gpu_time_supported {
+                                    ui.text(format!("GPU time: {:.2} ms", self.last_gpu_time_ms));
+                                }
+                                ui.plot_lines("##frame_time", self.fps_counter.plot_data())
+                                    .graph_size([280.0, 60.0])
+                                    .build();
+                                ui.separator();
+                                let state = self
+                                    .net_client
+                                    .as_ref()
+                                    .map_or("Offline".to_string(), |c| format!("{:?}", c.state()));
+                                ui.text(format!("Net: {state}"));
+                                ui.text(format!("RTT: {:.1} ms", self.last_rtt));
+                                ui.text(format!("Frame: {}", self.local_frame));
+                                ui.text(format!("Input: {:05b}", self.current_input));
+                                if let Some(ref session) = self.game_session {
+                                    ui.text(format!("Session frame: {}", session.current_frame()));
+                                    ui.text(format!("Players: {}", session.player_count()));
+                                }
+                                if let Some(ref session) = self.ggrs_session {
+                                    ui.text(format!("P2P frame: {}", session.current_frame()));
+                                    ui.text(format!("P2P players: {}", session.player_count()));
+                                    if let Some(state) = session.state() {
+                                        ui.text(format!("P2P state: {state:?}"));
                                     }
-                                    ui.plot_lines("##frame_time", self.fps_counter.plot_data())
-                                        .graph_size([280.0, 60.0])
-                                        .build();
-                                    ui.separator();
-                                    let state = self
-                                        .net_client
-                                        .as_ref()
-                                        .map_or("Offline".to_string(), |c| {
-                                            format!("{:?}", c.state())
-                                        });
-                                    ui.text(format!("Net: {state}"));
-                                    ui.text(format!("RTT: {:.1} ms", self.last_rtt));
-                                    ui.text(format!("Frame: {}", self.local_frame));
-                                    ui.text(format!("Input: {:05b}", self.current_input));
-                                    if let Some(ref session) = self.game_session {
-                                        ui.text(format!(
-                                            "Session frame: {}",
-                                            session.current_frame()
-                                        ));
-                                        ui.text(format!("Players: {}", session.player_count()));
-                                    }
-                                    if let Some(ref session) = self.ggrs_session {
-                                        ui.text(format!("P2P frame: {}", session.current_frame()));
-                                        ui.text(format!("P2P players: {}", session.player_count()));
-                                        if let Some(state) = session.state() {
-                                            ui.text(format!("P2P state: {state:?}"));
-                                        }
-                                    }
-                                    ui.separator();
-                                    ui.text(&self.last_event);
-                                });
-                        }
+                                }
+                                ui.separator();
+                                ui.text(&self.last_event);
+                            });
                     }
 
                     let mut scene = Scene::default();
@@ -528,12 +517,11 @@ impl ApplicationHandler for App {
                         casts_shadows: false,
                     });
 
-                    if let Some(world) = self.active_world() {
-                        if let Some(root) = self.scene_root {
-                            if let Some(queue) = world.get::<RenderQueue>(root) {
-                                scene.renderables.clone_from(&queue.renderables);
-                            }
-                        }
+                    if let Some(world) = self.active_world()
+                        && let Some(root) = self.scene_root
+                        && let Some(queue) = world.get::<RenderQueue>(root)
+                    {
+                        scene.renderables.clone_from(&queue.renderables);
                     }
 
                     let camera = if let Some(world) = self.active_world() {

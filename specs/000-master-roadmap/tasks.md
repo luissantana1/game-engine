@@ -68,13 +68,8 @@
   (`GgrsGameSession::new_p2p` wraps ggrs 0.11 + matchbox_socket 0.14 `WebRtcChannel`; wired in `engine-core` via `--matchbox`)
 - [x] T-404 [4.MEDIUM] [003] Camera follow (non-rollback) (`engine-core/src/systems.rs`) → T-103 | ExtrBevy pt2
   (`CameraMode::Follow` now tracks `target_entity` position; `camera_follow_system` updates target each frame)
-- [ ] T-405 [4.MEDIUM] [003] Bullets + collision detection (`engine-core/src/systems.rs`) → T-204 | ExtrBevy pt3
-- [ ] T-406 [4.MEDIUM] [003] Scoring + respawn + rounds (`engine-core/src/systems.rs`) → T-405 | ExtrBevy pt4
-- [ ] T-407 [4.LOW] [003] Deterministic RNG for procgen (`rollback-net/src/rng.rs`) → T-202 | ExtrBevy pt5
-- [ ] T-408 [4.LOW] [003] Sprite animation in rollback (`engine-core/src/animation.rs`) → T-204 | ExtrBevy pt6
 
 ### Spec 004 — Network Transport Layer
-
 - [x] T-409 [4.HIGH] [004] `Transport` trait: `send_to()`, `recv_from()`, `local_addr()`, `set_read_timeout()` (`rollback-net/src/transport.rs`) → — | std::net docs
 - [x] T-410 [4.HIGH] [004] `UdpTransport`: `std::net::UdpSocket` impl + bincode serde helpers (`rollback-net/src/transport.rs`) → T-409 | bincode docs
 - [x] T-411 [4.HIGH] [004] `Packet` enum: `JoinRequest/Accept/InputFrame/Checksum/Ping/Pong/Disconnect` (`rollback-net/src/transport.rs`) → T-409 | —
@@ -99,8 +94,7 @@
 
 ```
 T-001 ──► T-202 ──► T-204 ──► T-205 ──► T-207
-                     T-204 ──► T-405 ──► T-406
-           T-202 ──► T-401 ──► T-403
+            T-202 ──► T-401 ──► T-403
 T-101 ──► T-103 ──► T-301 ──► T-303, T-304
            T-103 ──► T-307 ──► T-310
 T-104 ──► T-305
