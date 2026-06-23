@@ -27,14 +27,12 @@ where
         for (i, &entity_id) in archetype.entities.iter().enumerate() {
             entity_id.hash(&mut hasher);
             for &type_id in &archetype.component_types {
-                if let Some(ck_fn) = component_checksum {
-                    if let Some(col) = archetype.columns.get(&type_id) {
-                        if let Some(bytes) = col.get(i) {
-                            if let Some(ck) = ck_fn(type_id, bytes) {
-                                ck.hash(&mut hasher);
-                            }
-                        }
-                    }
+                if let Some(ck_fn) = component_checksum
+                    && let Some(col) = archetype.columns.get(&type_id)
+                    && let Some(bytes) = col.get(i)
+                    && let Some(ck) = ck_fn(type_id, bytes)
+                {
+                    ck.hash(&mut hasher);
                 }
             }
         }

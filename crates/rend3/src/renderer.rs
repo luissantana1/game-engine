@@ -308,7 +308,10 @@ impl Renderer {
         unsafe {
             let device = self.device.as_ref().unwrap().clone();
             let instance = self.instance.as_ref().unwrap().clone();
-            device.device_wait_idle().unwrap();
+            if let Err(e) = device.device_wait_idle() {
+                eprintln!("WARN: device_wait_idle failed: {e}");
+                return Err(RenderError::InitFailed(format!("Device lost: {e}")));
+            }
             self.destroy_swapchain_objects(&device);
             self.destroy_light_cull_buffers(&device);
             self.destroy_timestamp_pool(&device);
@@ -383,7 +386,8 @@ impl Renderer {
                 vk::Fence::null(),
             ) {
                 Ok((idx, _)) => idx as usize,
-                Err(vk::ErrorCode::OUT_OF_DATE_KHR) => {
+                Err(vk::ErrorCode::OUT_OF_DATE_KHR) | Err(vk::ErrorCode::DEVICE_LOST) => {
+                    eprintln!("WARN: swapchain error, recreating");
                     self.recreate_swapchain(window).ok();
                     return FrameResult {
                         gpu_time_us: 0,
@@ -391,7 +395,15 @@ impl Renderer {
                         draw_calls: 0,
                     };
                 }
-                Err(e) => panic!("Failed to acquire swapchain image: {e}"),
+                Err(e) => {
+                    eprintln!("WARN: Unhandled swapchain error: {e}, recreating");
+                    self.recreate_swapchain(window).ok();
+                    return FrameResult {
+                        gpu_time_us: 0,
+                        triangles_drawn: 0,
+                        draw_calls: 0,
+                    };
+                }
             };
 
             device
@@ -2753,7 +2765,7 @@ impl Drop for Renderer {
     fn drop(&mut self) {
         unsafe {
             if let (Some(device), Some(instance)) = (self.device.take(), self.instance.take()) {
-                device.device_wait_idle().unwrap();
+                let _ = device.device_wait_idle();
                 self.cleanup(&device, &instance);
                 instance.destroy_surface_khr(self.surface, None);
                 // Instance and entry are dropped in reverse order

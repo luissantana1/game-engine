@@ -20,7 +20,7 @@ use engine_core::components::{
 use engine_core::fps::FpsCounter;
 use engine_core::net::client::NetClient;
 use engine_core::systems::{
-    camera_follow_system, input_to_move_dir_system, movement_system, world_to_renderables_system,
+    input_to_move_dir_system, movement_system, world_to_renderables_system,
 };
 use futures::executor::ThreadPool;
 use matchbox_socket::WebRtcSocketBuilder;
@@ -64,6 +64,7 @@ struct App {
     last_gpu_time_ms: f32,
     last_gpu_time_supported: bool,
     accumulator: f32,
+    last_swapchain_size: Option<(u32, u32)>,
 }
 
 impl App {
@@ -89,6 +90,7 @@ impl App {
             last_gpu_time_ms: 0.0,
             last_gpu_time_supported: false,
             accumulator: 0.0,
+            last_swapchain_size: None,
         }
     }
 
@@ -103,11 +105,7 @@ impl App {
             Box::new(movement_system),
         );
         schedule.add_system(
-            SystemLabel::new("camera_follow").after("movement"),
-            Box::new(camera_follow_system),
-        );
-        schedule.add_system(
-            SystemLabel::new("world_to_renderables").after("camera_follow"),
+            SystemLabel::new("world_to_renderables").after("movement"),
             Box::new(world_to_renderables_system),
         );
         schedule
@@ -322,11 +320,11 @@ impl ApplicationHandler for App {
             .add_component(scene_root, RenderQueue::default());
 
         let local_player =
-            Self::spawn_player(&mut session, 0, [-0.75, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]);
+            Self::spawn_player(&mut session, 0, [-0.75, 0.0, 0.0], [1.0, 0.1, 0.1, 1.0]);
         session.world_mut().add_component(
             scene_root,
             Camera {
-                mode: rend3::camera::CameraMode::follow(local_player, [0.0, 3.0, 5.0]),
+                mode: rend3::camera::CameraMode::orbit(0.0, 0.0, 5.0, [-0.75, 0.0, 0.0]),
             },
         );
 
@@ -357,7 +355,11 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(_) => {
                 if let Some(ref renderer) = self.renderer {
                     if let Some(window) = &self.window {
-                        renderer.borrow_mut().recreate_swapchain(window).ok();
+                        let new_size = (window.inner_size().width, window.inner_size().height);
+                        if self.last_swapchain_size != Some(new_size) {
+                            self.last_swapchain_size = Some(new_size);
+                            renderer.borrow_mut().recreate_swapchain(window).ok();
+                        }
                     }
                 }
             }
