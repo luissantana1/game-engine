@@ -1195,8 +1195,7 @@ impl Renderer {
             .map(|n| n.as_ptr())
             .collect::<Vec<_>>();
         let features = vk::PhysicalDeviceFeatures::builder()
-            .sampler_anisotropy(true)
-            .sample_rate_shading(true);
+            .sampler_anisotropy(true);
 
         let info = vk::DeviceCreateInfo::builder()
             .queue_create_infos(&queue_infos)
@@ -1732,8 +1731,8 @@ impl Renderer {
             .depth_bias_enable(false);
 
         let multisample = vk::PipelineMultisampleStateCreateInfo::builder()
-            .sample_shading_enable(true)
-            .min_sample_shading(0.2)
+            .sample_shading_enable(false)
+            .min_sample_shading(0.0)
             .rasterization_samples(self.msaa_samples);
 
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::builder()
