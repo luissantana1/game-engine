@@ -16,6 +16,7 @@ include!(concat!(env!("OUT_DIR"), "/imgui_frag.rs"));
 pub struct ImGuiOverlay {
     ctx: imgui::Context,
     render_pass: vk::RenderPass,
+    framebuffers: Vec<vk::Framebuffer>,
     pipeline_layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
     descriptor_set_layout: vk::DescriptorSetLayout,
@@ -45,8 +46,11 @@ impl ImGuiOverlay {
         command_pool: vk::CommandPool,
         graphics_queue: vk::Queue,
         color_format: vk::Format,
-        depth_format: vk::Format,
+        _depth_format: vk::Format,
         pipeline_cache: vk::PipelineCache,
+        swapchain_image_views: &[vk::ImageView],
+        framebuffer_width: u32,
+        framebuffer_height: u32,
     ) -> Self {
         let mut ctx = imgui::Context::create();
         ctx.set_ini_filename(None);
@@ -171,16 +175,6 @@ impl ImGuiOverlay {
                 .initial_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                 .final_layout(vk::ImageLayout::PRESENT_SRC_KHR);
 
-            let depth_att = vk::AttachmentDescription::builder()
-                .format(depth_format)
-                .samples(vk::SampleCountFlags::_1)
-                .load_op(vk::AttachmentLoadOp::LOAD)
-                .store_op(vk::AttachmentStoreOp::DONT_CARE)
-                .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
-                .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
-                .initial_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
-                .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-
             let color_ref = vk::AttachmentReference::builder()
                 .attachment(0)
                 .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
@@ -198,7 +192,7 @@ impl ImGuiOverlay {
                 .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
                 .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE);
 
-            let attachments = [color_att, depth_att];
+            let attachments = [color_att];
             let subpasses = [subpass];
             let dependencies = [dep];
             let info = vk::RenderPassCreateInfo::builder()
@@ -224,9 +218,24 @@ impl ImGuiOverlay {
 
         let pipeline = Self::create_pipeline(device, render_pass, pipeline_layout, pipeline_cache);
 
+        let framebuffers = swapchain_image_views
+            .iter()
+            .map(|iv| {
+                let attachments = &[*iv];
+                let info = vk::FramebufferCreateInfo::builder()
+                    .render_pass(render_pass)
+                    .attachments(attachments)
+                    .width(framebuffer_width)
+                    .height(framebuffer_height)
+                    .layers(1);
+                device.create_framebuffer(&info, None).unwrap()
+            })
+            .collect::<Vec<_>>();
+
         Self {
             ctx,
             render_pass,
+            framebuffers,
             pipeline_layout,
             pipeline,
             descriptor_set_layout,
@@ -291,7 +300,7 @@ impl ImGuiOverlay {
         instance: &Instance,
         physical_device: vk::PhysicalDevice,
         command_buffer: vk::CommandBuffer,
-        framebuffer: vk::Framebuffer,
+        image_index: usize,
         width: u32,
         height: u32,
     ) {
@@ -301,7 +310,7 @@ impl ImGuiOverlay {
 
         let pass_info = vk::RenderPassBeginInfo::builder()
             .render_pass(self.render_pass)
-            .framebuffer(framebuffer)
+            .framebuffer(self.framebuffers[image_index])
             .render_area(render_area);
 
         device.cmd_begin_render_pass(command_buffer, &pass_info, vk::SubpassContents::INLINE);
@@ -474,6 +483,10 @@ impl ImGuiOverlay {
     }
 
     pub unsafe fn cleanup(&mut self, device: &Device) {
+        for &fb in &self.framebuffers {
+            device.destroy_framebuffer(fb, None);
+        }
+        self.framebuffers.clear();
         if self.pipeline != vk::Pipeline::null() {
             device.destroy_pipeline(self.pipeline, None);
             self.pipeline = vk::Pipeline::null();
@@ -543,6 +556,7 @@ impl ImGuiOverlay {
             vk::ImageTiling::OPTIMAL,
             vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            vk::SampleCountFlags::_1,
         );
 
         let size = (width as u64) * (height as u64) * 4;
@@ -782,11 +796,13 @@ impl ImGuiOverlay {
         tiling: vk::ImageTiling,
         usage: vk::ImageUsageFlags,
         properties: vk::MemoryPropertyFlags,
+        samples: vk::SampleCountFlags,
     ) -> (vk::Image, vk::DeviceMemory) {
         let info = vk::ImageCreateInfo::builder()
             .image_type(vk::ImageType::_2D)
             .extent(vk::Extent3D {
                 width,
+
                 height,
                 depth: 1,
             })
@@ -797,7 +813,7 @@ impl ImGuiOverlay {
             .initial_layout(vk::ImageLayout::UNDEFINED)
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .samples(vk::SampleCountFlags::_1);
+            .samples(samples);
         let image = device.create_image(&info, None).unwrap();
         let reqs = device.get_image_memory_requirements(image);
         let mem_type =

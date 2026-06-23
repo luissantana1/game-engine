@@ -156,6 +156,10 @@ pub struct Renderer {
     current_frame: usize,
     images_in_flight: Vec<vk::Fence>,
     depth_format: vk::Format,
+    msaa_samples: vk::SampleCountFlags,
+    msaa_color_image: vk::Image,
+    msaa_color_image_view: vk::ImageView,
+    msaa_color_memory: vk::DeviceMemory,
     depth_image: vk::Image,
     depth_image_memory: vk::DeviceMemory,
     depth_image_view: vk::ImageView,
@@ -237,6 +241,10 @@ impl Renderer {
             current_frame: 0,
             images_in_flight: Vec::new(),
             depth_format: vk::Format::UNDEFINED,
+            msaa_samples: vk::SampleCountFlags::_1,
+            msaa_color_image: vk::Image::null(),
+            msaa_color_image_view: vk::ImageView::null(),
+            msaa_color_memory: vk::DeviceMemory::null(),
             depth_image: vk::Image::null(),
             depth_image_memory: vk::DeviceMemory::null(),
             depth_image_view: vk::ImageView::null(),
@@ -299,6 +307,7 @@ impl Renderer {
         self.create_shadow_pipeline()?;
         self.create_command_pool(&instance)?;
         self.create_depth_objects(&instance)?;
+        self.create_msaa_color_objects(&instance)?;
         self.create_shadow_map_resources(&instance)?;
         self.create_framebuffers()?;
         self.create_shadow_framebuffer()?;
@@ -332,6 +341,7 @@ impl Renderer {
             self.create_light_cull_buffers(&instance)?;
             self.create_timestamp_pool(&instance)?;
             self.create_depth_objects(&instance)?;
+            self.create_msaa_color_objects(&instance)?;
             self.create_framebuffers()?;
             self.create_command_buffers()?;
             self.images_in_flight.resize(self.swapchain_images.len(), vk::Fence::null());
@@ -730,7 +740,7 @@ impl Renderer {
                     self.instance.as_ref().unwrap(),
                     self.physical_device,
                     command_buffer,
-                    self.framebuffers[image_index],
+                    image_index,
                     self.swapchain_extent.width,
                     self.swapchain_extent.height,
                 );
@@ -1038,6 +1048,7 @@ impl Renderer {
                     .is_empty()
             {
                 self.physical_device = device;
+                self.msaa_samples = Self::get_max_msaa_samples(instance, device);
                 return Ok(());
             }
         }
@@ -1086,6 +1097,27 @@ impl Renderer {
         }
     }
 
+    unsafe fn get_max_msaa_samples(
+        instance: &Instance,
+        physical_device: vk::PhysicalDevice,
+    ) -> vk::SampleCountFlags {
+        let properties = instance.get_physical_device_properties(physical_device);
+        let counts = properties.limits.framebuffer_color_sample_counts
+            & properties.limits.framebuffer_depth_sample_counts;
+        [
+            vk::SampleCountFlags::_64,
+            vk::SampleCountFlags::_32,
+            vk::SampleCountFlags::_16,
+            vk::SampleCountFlags::_8,
+            vk::SampleCountFlags::_4,
+            vk::SampleCountFlags::_2,
+        ]
+        .iter()
+        .cloned()
+        .find(|c| counts.contains(*c))
+        .unwrap_or(vk::SampleCountFlags::_1)
+    }
+
     unsafe fn create_logical_device(&mut self, instance: &Instance) -> Result<Device, RenderError> {
         let indices =
             Self::get_queue_family_indices(instance, self.physical_device, self.surface).unwrap();
@@ -1113,7 +1145,9 @@ impl Renderer {
             .iter()
             .map(|n| n.as_ptr())
             .collect::<Vec<_>>();
-        let features = vk::PhysicalDeviceFeatures::builder().sampler_anisotropy(true);
+        let features = vk::PhysicalDeviceFeatures::builder()
+            .sampler_anisotropy(true)
+            .sample_rate_shading(true);
 
         let info = vk::DeviceCreateInfo::builder()
             .queue_create_infos(&queue_infos)
@@ -1243,6 +1277,12 @@ impl Renderer {
         self.depth_image = vk::Image::null();
         device.free_memory(self.depth_image_memory, None);
         self.depth_image_memory = vk::DeviceMemory::null();
+        device.destroy_image_view(self.msaa_color_image_view, None);
+        self.msaa_color_image_view = vk::ImageView::null();
+        device.destroy_image(self.msaa_color_image, None);
+        self.msaa_color_image = vk::Image::null();
+        device.free_memory(self.msaa_color_memory, None);
+        self.msaa_color_memory = vk::DeviceMemory::null();
         for &fb in &self.framebuffers {
             device.destroy_framebuffer(fb, None);
         }
@@ -1262,7 +1302,7 @@ impl Renderer {
 
         let color_att = vk::AttachmentDescription::builder()
             .format(self.swapchain_format)
-            .samples(vk::SampleCountFlags::_1)
+            .samples(self.msaa_samples)
             .load_op(vk::AttachmentLoadOp::CLEAR)
             .store_op(vk::AttachmentStoreOp::STORE)
             .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
@@ -1272,13 +1312,23 @@ impl Renderer {
 
         let depth_att = vk::AttachmentDescription::builder()
             .format(self.depth_format)
-            .samples(vk::SampleCountFlags::_1)
+            .samples(self.msaa_samples)
             .load_op(vk::AttachmentLoadOp::CLEAR)
             .store_op(vk::AttachmentStoreOp::DONT_CARE)
             .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
             .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
             .initial_layout(vk::ImageLayout::UNDEFINED)
             .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+        let color_resolve_att = vk::AttachmentDescription::builder()
+            .format(self.swapchain_format)
+            .samples(vk::SampleCountFlags::_1)
+            .load_op(vk::AttachmentLoadOp::DONT_CARE)
+            .store_op(vk::AttachmentStoreOp::STORE)
+            .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+            .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+            .initial_layout(vk::ImageLayout::UNDEFINED)
+            .final_layout(vk::ImageLayout::PRESENT_SRC_KHR);
 
         let color_ref = vk::AttachmentReference::builder()
             .attachment(0)
@@ -1288,11 +1338,17 @@ impl Renderer {
             .attachment(1)
             .layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
 
-        let attachments = &[color_att, depth_att];
+        let color_resolve_ref = vk::AttachmentReference::builder()
+            .attachment(2)
+            .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+
+        let attachments = &[color_att, depth_att, color_resolve_att];
         let color_refs = &[color_ref];
+        let resolve_refs = &[color_resolve_ref];
         let subpass = vk::SubpassDescription::builder()
             .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
             .color_attachments(color_refs)
+            .resolve_attachments(resolve_refs)
             .depth_stencil_attachment(&depth_ref);
 
         let dep = vk::SubpassDependency::builder()
@@ -1627,8 +1683,9 @@ impl Renderer {
             .depth_bias_enable(false);
 
         let multisample = vk::PipelineMultisampleStateCreateInfo::builder()
-            .sample_shading_enable(false)
-            .rasterization_samples(vk::SampleCountFlags::_1);
+            .sample_shading_enable(true)
+            .min_sample_shading(0.2)
+            .rasterization_samples(self.msaa_samples);
 
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::builder()
             .depth_test_enable(true)
@@ -1637,11 +1694,13 @@ impl Renderer {
             .depth_bounds_test_enable(false)
             .stencil_test_enable(false);
 
-        let att = vk::PipelineColorBlendAttachmentState::builder()
+        // ---- Color Blend ----
+
+        let attach = vk::PipelineColorBlendAttachmentState::builder()
             .color_write_mask(vk::ColorComponentFlags::all())
             .blend_enable(false);
 
-        let atts = [att];
+        let atts = [attach];
         let color_blend = vk::PipelineColorBlendStateCreateInfo::builder()
             .logic_op_enable(false)
             .logic_op(vk::LogicOp::COPY)
@@ -1863,6 +1922,7 @@ impl Renderer {
             vk::ImageTiling::OPTIMAL,
             vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            self.msaa_samples,
         );
         self.depth_image = image;
         self.depth_image_memory = mem;
@@ -1885,6 +1945,31 @@ impl Renderer {
         Ok(())
     }
 
+    unsafe fn create_msaa_color_objects(&mut self, instance: &Instance) -> Result<(), RenderError> {
+        let device = self.device.as_ref().unwrap();
+        let (image, mem) = Self::create_image(
+            device,
+            instance,
+            self.physical_device,
+            self.swapchain_extent.width,
+            self.swapchain_extent.height,
+            self.swapchain_format,
+            vk::ImageTiling::OPTIMAL,
+            vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSIENT_ATTACHMENT,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            self.msaa_samples,
+        );
+        self.msaa_color_image = image;
+        self.msaa_color_memory = mem;
+        self.msaa_color_image_view = Self::create_image_view(
+            device,
+            image,
+            self.swapchain_format,
+            vk::ImageAspectFlags::COLOR,
+        );
+        Ok(())
+    }
+
     unsafe fn create_shadow_map_resources(
         &mut self,
         instance: &Instance,
@@ -1902,6 +1987,7 @@ impl Renderer {
             vk::ImageTiling::OPTIMAL,
             vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            vk::SampleCountFlags::_1,
         );
         self.shadow_map_image = image;
         self.shadow_map_memory = mem;
@@ -2275,7 +2361,7 @@ impl Renderer {
             .swapchain_image_views
             .iter()
             .map(|i| {
-                let atts = &[*i, self.depth_image_view];
+                let atts = &[self.msaa_color_image_view, self.depth_image_view, *i];
                 let info = vk::FramebufferCreateInfo::builder()
                     .render_pass(self.render_pass)
                     .attachments(atts)
@@ -2325,6 +2411,7 @@ impl Renderer {
         tiling: vk::ImageTiling,
         usage: vk::ImageUsageFlags,
         properties: vk::MemoryPropertyFlags,
+        samples: vk::SampleCountFlags,
     ) -> (vk::Image, vk::DeviceMemory) {
         let info = vk::ImageCreateInfo::builder()
             .image_type(vk::ImageType::_2D)
@@ -2340,7 +2427,7 @@ impl Renderer {
             .initial_layout(vk::ImageLayout::UNDEFINED)
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .samples(vk::SampleCountFlags::_1);
+            .samples(samples);
         let image = device.create_image(&info, None).unwrap();
         let reqs = device.get_image_memory_requirements(image);
         let mem_type =
@@ -2784,6 +2871,9 @@ impl Renderer {
             self.swapchain_format,
             self.depth_format,
             self.pipeline_cache,
+            &self.swapchain_image_views,
+            self.swapchain_extent.width,
+            self.swapchain_extent.height,
         )
     }
 
@@ -2864,6 +2954,13 @@ impl Renderer {
         self.depth_image = vk::Image::null();
         device.free_memory(self.depth_image_memory, None);
         self.depth_image_memory = vk::DeviceMemory::null();
+
+        device.destroy_image_view(self.msaa_color_image_view, None);
+        self.msaa_color_image_view = vk::ImageView::null();
+        device.destroy_image(self.msaa_color_image, None);
+        self.msaa_color_image = vk::Image::null();
+        device.free_memory(self.msaa_color_memory, None);
+        self.msaa_color_memory = vk::DeviceMemory::null();
 
         for i in 0..MAX_FRAMES_IN_FLIGHT {
             device.destroy_fence(self.in_flight_fences[i], None);
