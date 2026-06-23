@@ -344,7 +344,8 @@ impl Renderer {
             self.create_msaa_color_objects(&instance)?;
             self.create_framebuffers()?;
             self.create_command_buffers()?;
-            self.images_in_flight.resize(self.swapchain_images.len(), vk::Fence::null());
+            self.images_in_flight
+                .resize(self.swapchain_images.len(), vk::Fence::null());
             self.write_descriptor_set()?;
         }
         Ok(())
@@ -374,9 +375,14 @@ impl Renderer {
         unsafe {
             let in_flight_fence = self.in_flight_fences[self.current_frame];
 
-            device
-                .wait_for_fences(&[in_flight_fence], true, u64::MAX)
-                .unwrap();
+            if let Err(e) = device.wait_for_fences(&[in_flight_fence], true, u64::MAX) {
+                eprintln!("WARN: wait_for_fences failed: {e}");
+                return FrameResult {
+                    gpu_time_us: 0,
+                    triangles_drawn: 0,
+                    draw_calls: 0,
+                };
+            }
 
             // Read back the previous frame's GPU timestamp queries.
             if self.timestamps_supported && self.timestamp_frame_count > 0 {
@@ -430,18 +436,37 @@ impl Renderer {
             };
 
             let image_in_flight = self.images_in_flight[image_index];
-            if !image_in_flight.is_null() {
-                device.wait_for_fences(&[image_in_flight], true, u64::MAX).unwrap();
+            if !image_in_flight.is_null()
+                && let Err(e) = device.wait_for_fences(&[image_in_flight], true, u64::MAX)
+            {
+                eprintln!("WARN: images_in_flight wait failed: {e}");
+                return FrameResult {
+                    gpu_time_us: 0,
+                    triangles_drawn: 0,
+                    draw_calls: 0,
+                };
             }
             self.images_in_flight[image_index] = in_flight_fence;
 
-            device
-                .reset_command_pool(self.command_pool, vk::CommandPoolResetFlags::empty())
-                .unwrap();
+            if let Err(e) = device.reset_command_pool(self.command_pool, vk::CommandPoolResetFlags::empty()) {
+                eprintln!("WARN: reset_command_pool failed: {e}");
+                return FrameResult {
+                    gpu_time_us: 0,
+                    triangles_drawn: 0,
+                    draw_calls: 0,
+                };
+            }
 
             let command_buffer = self.command_buffers[image_index];
             let info = vk::CommandBufferBeginInfo::builder();
-            device.begin_command_buffer(command_buffer, &info).unwrap();
+            if let Err(e) = device.begin_command_buffer(command_buffer, &info) {
+                eprintln!("WARN: begin_command_buffer failed: {e}");
+                return FrameResult {
+                    gpu_time_us: 0,
+                    triangles_drawn: 0,
+                    draw_calls: 0,
+                };
+            }
 
             if self.timestamps_supported {
                 let slot = (self.timestamp_frame_count % 2) as u32;
@@ -758,9 +783,23 @@ impl Renderer {
                 self.timestamp_frame_count += 1;
             }
 
-            device.end_command_buffer(command_buffer).unwrap();
+            if let Err(e) = device.end_command_buffer(command_buffer) {
+                eprintln!("WARN: end_command_buffer failed: {e}");
+                return FrameResult {
+                    gpu_time_us: 0,
+                    triangles_drawn: 0,
+                    draw_calls: 0,
+                };
+            }
 
-            device.reset_fences(&[in_flight_fence]).unwrap();
+            if let Err(e) = device.reset_fences(&[in_flight_fence]) {
+                eprintln!("WARN: reset_fences failed: {e}");
+                return FrameResult {
+                    gpu_time_us: 0,
+                    triangles_drawn: 0,
+                    draw_calls: 0,
+                };
+            }
 
             let wait_semaphores = &[self.image_available_semaphores[self.current_frame]];
             let wait_stages = &[vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
@@ -772,9 +811,15 @@ impl Renderer {
                 .command_buffers(&cmd_bufs)
                 .signal_semaphores(signal_semaphores);
 
-            device
-                .queue_submit(self.graphics_queue, &[submit_info], in_flight_fence)
-                .unwrap();
+            if let Err(e) = device.queue_submit(self.graphics_queue, &[submit_info], in_flight_fence)
+            {
+                eprintln!("WARN: queue_submit failed: {e}");
+                return FrameResult {
+                    gpu_time_us: 0,
+                    triangles_drawn: 0,
+                    draw_calls: 0,
+                };
+            }
 
             let swapchains = [self.swapchain];
             let image_indices = [image_index as u32];
@@ -783,10 +828,14 @@ impl Renderer {
                 .swapchains(&swapchains)
                 .image_indices(&image_indices);
 
-            if let Err(vk::ErrorCode::OUT_OF_DATE_KHR) =
-                device.queue_present_khr(self.present_queue, &present_info)
-            {
-                self.recreate_swapchain(window).ok();
+            match device.queue_present_khr(self.present_queue, &present_info) {
+                Ok(vk::SuccessCode::SUBOPTIMAL_KHR) | Err(vk::ErrorCode::OUT_OF_DATE_KHR) | Err(vk::ErrorCode::DEVICE_LOST) => {
+                    self.recreate_swapchain(window).ok();
+                }
+                Err(e) => {
+                    eprintln!("WARN: Unhandled present error: {e}");
+                }
+                _ => {}
             }
 
             self.current_frame = (self.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
@@ -1955,7 +2004,7 @@ impl Renderer {
             self.swapchain_extent.height,
             self.swapchain_format,
             vk::ImageTiling::OPTIMAL,
-            vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSIENT_ATTACHMENT,
+            vk::ImageUsageFlags::COLOR_ATTACHMENT,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
             self.msaa_samples,
         );
