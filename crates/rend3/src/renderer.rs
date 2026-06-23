@@ -47,6 +47,7 @@ const VALIDATION_ENABLED: bool = cfg!(debug_assertions);
 const VALIDATION_LAYER: vk::ExtensionName =
     vk::ExtensionName::from_bytes(b"VK_LAYER_KHRONOS_validation");
 const DEVICE_EXTENSIONS: &[vk::ExtensionName] = &[vk::KHR_SWAPCHAIN_EXTENSION.name];
+const MAX_FRAMES_IN_FLIGHT: usize = 2;
 
 const MAX_LIGHTS: usize = 8;
 const SHADOW_MAP_SIZE: u32 = 1024;
@@ -149,9 +150,11 @@ pub struct Renderer {
     framebuffers: Vec<vk::Framebuffer>,
     command_pool: vk::CommandPool,
     command_buffers: Vec<vk::CommandBuffer>,
-    image_available: vk::Semaphore,
-    render_finished: vk::Semaphore,
-    in_flight_fence: vk::Fence,
+    image_available_semaphores: [vk::Semaphore; MAX_FRAMES_IN_FLIGHT],
+    render_finished_semaphores: [vk::Semaphore; MAX_FRAMES_IN_FLIGHT],
+    in_flight_fences: [vk::Fence; MAX_FRAMES_IN_FLIGHT],
+    current_frame: usize,
+    images_in_flight: Vec<vk::Fence>,
     depth_format: vk::Format,
     depth_image: vk::Image,
     depth_image_memory: vk::DeviceMemory,
@@ -226,9 +229,11 @@ impl Renderer {
             framebuffers: Vec::new(),
             command_pool: vk::CommandPool::null(),
             command_buffers: Vec::new(),
-            image_available: vk::Semaphore::null(),
-            render_finished: vk::Semaphore::null(),
-            in_flight_fence: vk::Fence::null(),
+            image_available_semaphores: [vk::Semaphore::null(); MAX_FRAMES_IN_FLIGHT],
+            render_finished_semaphores: [vk::Semaphore::null(); MAX_FRAMES_IN_FLIGHT],
+            in_flight_fences: [vk::Fence::null(); MAX_FRAMES_IN_FLIGHT],
+            current_frame: 0,
+            images_in_flight: Vec::new(),
             depth_format: vk::Format::UNDEFINED,
             depth_image: vk::Image::null(),
             depth_image_memory: vk::DeviceMemory::null(),
@@ -326,6 +331,7 @@ impl Renderer {
             self.create_depth_objects(&instance)?;
             self.create_framebuffers()?;
             self.create_command_buffers()?;
+            self.images_in_flight.resize(self.swapchain_images.len(), vk::Fence::null());
             self.write_descriptor_set()?;
         }
         Ok(())
@@ -353,8 +359,10 @@ impl Renderer {
         let proj = camera.projection_matrix(aspect);
 
         unsafe {
+            let in_flight_fence = self.in_flight_fences[self.current_frame];
+
             device
-                .wait_for_fences(&[self.in_flight_fence], true, u64::MAX)
+                .wait_for_fences(&[in_flight_fence], true, u64::MAX)
                 .unwrap();
 
             // Read back the previous frame's GPU timestamp queries.
@@ -381,12 +389,10 @@ impl Renderer {
                 }
             }
 
-            device.reset_fences(&[self.in_flight_fence]).unwrap();
-
             let image_index = match device.acquire_next_image_khr(
                 self.swapchain,
                 u64::MAX,
-                self.image_available,
+                self.image_available_semaphores[self.current_frame],
                 vk::Fence::null(),
             ) {
                 Ok((idx, _)) => idx as usize,
@@ -409,6 +415,12 @@ impl Renderer {
                     };
                 }
             };
+
+            let image_in_flight = self.images_in_flight[image_index];
+            if !image_in_flight.is_null() {
+                device.wait_for_fences(&[image_in_flight], true, u64::MAX).unwrap();
+            }
+            self.images_in_flight[image_index] = in_flight_fence;
 
             device
                 .reset_command_pool(self.command_pool, vk::CommandPoolResetFlags::empty())
@@ -735,9 +747,11 @@ impl Renderer {
 
             device.end_command_buffer(command_buffer).unwrap();
 
-            let wait_semaphores = &[self.image_available];
+            device.reset_fences(&[in_flight_fence]).unwrap();
+
+            let wait_semaphores = &[self.image_available_semaphores[self.current_frame]];
             let wait_stages = &[vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
-            let signal_semaphores = &[self.render_finished];
+            let signal_semaphores = &[self.render_finished_semaphores[self.current_frame]];
             let cmd_bufs = [command_buffer];
             let submit_info = vk::SubmitInfo::builder()
                 .wait_semaphores(wait_semaphores)
@@ -746,7 +760,7 @@ impl Renderer {
                 .signal_semaphores(signal_semaphores);
 
             device
-                .queue_submit(self.graphics_queue, &[submit_info], self.in_flight_fence)
+                .queue_submit(self.graphics_queue, &[submit_info], in_flight_fence)
                 .unwrap();
 
             let swapchains = [self.swapchain];
@@ -761,6 +775,8 @@ impl Renderer {
             {
                 self.recreate_swapchain(window).ok();
             }
+
+            self.current_frame = (self.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
 
             FrameResult {
                 gpu_time_us: self.gpu_time_us,
@@ -1191,6 +1207,7 @@ impl Renderer {
         let device = self.device.as_ref().unwrap();
         self.swapchain = device.create_swapchain_khr(&info, None).unwrap();
         self.swapchain_images = device.get_swapchain_images_khr(self.swapchain).unwrap();
+        self.images_in_flight = vec![vk::Fence::null(); self.swapchain_images.len()];
         Ok(())
     }
 
@@ -1231,6 +1248,7 @@ impl Renderer {
         self.command_buffers.clear();
         device.destroy_swapchain_khr(self.swapchain, None);
         self.swapchain = vk::SwapchainKHR::null();
+        self.images_in_flight.clear();
     }
 
     // ---- Render pass ----
@@ -1812,9 +1830,12 @@ impl Renderer {
         let device = self.device.as_ref().unwrap();
         let sem_info = vk::SemaphoreCreateInfo::builder();
         let fence_info = vk::FenceCreateInfo::builder().flags(vk::FenceCreateFlags::SIGNALED);
-        self.image_available = device.create_semaphore(&sem_info, None).unwrap();
-        self.render_finished = device.create_semaphore(&sem_info, None).unwrap();
-        self.in_flight_fence = device.create_fence(&fence_info, None).unwrap();
+        for i in 0..MAX_FRAMES_IN_FLIGHT {
+            self.image_available_semaphores[i] = device.create_semaphore(&sem_info, None).unwrap();
+            self.render_finished_semaphores[i] = device.create_semaphore(&sem_info, None).unwrap();
+            self.in_flight_fences[i] = device.create_fence(&fence_info, None).unwrap();
+        }
+        self.current_frame = 0;
         Ok(())
     }
 
@@ -2833,12 +2854,14 @@ impl Renderer {
         device.free_memory(self.depth_image_memory, None);
         self.depth_image_memory = vk::DeviceMemory::null();
 
-        device.destroy_fence(self.in_flight_fence, None);
-        self.in_flight_fence = vk::Fence::null();
-        device.destroy_semaphore(self.render_finished, None);
-        self.render_finished = vk::Semaphore::null();
-        device.destroy_semaphore(self.image_available, None);
-        self.image_available = vk::Semaphore::null();
+        for i in 0..MAX_FRAMES_IN_FLIGHT {
+            device.destroy_fence(self.in_flight_fences[i], None);
+            self.in_flight_fences[i] = vk::Fence::null();
+            device.destroy_semaphore(self.render_finished_semaphores[i], None);
+            self.render_finished_semaphores[i] = vk::Semaphore::null();
+            device.destroy_semaphore(self.image_available_semaphores[i], None);
+            self.image_available_semaphores[i] = vk::Semaphore::null();
+        }
 
         device.destroy_command_pool(self.command_pool, None);
         self.command_pool = vk::CommandPool::null();
