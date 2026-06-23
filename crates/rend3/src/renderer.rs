@@ -167,6 +167,7 @@ pub struct Renderer {
     descriptor_set_layout: vk::DescriptorSetLayout,
     descriptor_pool: vk::DescriptorPool,
     descriptor_set: vk::DescriptorSet,
+    pipeline_cache: vk::PipelineCache,
     shadow_sampler: vk::Sampler,
     texture_sampler: vk::Sampler,
     shadow_map_image: vk::Image,
@@ -224,6 +225,7 @@ impl Renderer {
             swapchain_images: Vec::new(),
             swapchain_image_views: Vec::new(),
             render_pass: vk::RenderPass::null(),
+            pipeline_cache: vk::PipelineCache::null(),
             pipeline_layout: vk::PipelineLayout::null(),
             pipeline: vk::Pipeline::null(),
             framebuffers: Vec::new(),
@@ -285,6 +287,7 @@ impl Renderer {
         let device = self.create_logical_device(&instance)?;
         self.device = Some(device);
 
+        self.create_pipeline_cache()?;
         self.create_swapchain(window, &instance)?;
         self.create_swapchain_image_views()?;
         self.create_render_pass(&instance)?;
@@ -1465,7 +1468,7 @@ impl Renderer {
             .layout(self.compute_pipeline_layout);
 
         self.compute_pipeline = device
-            .create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
+            .create_compute_pipelines(self.pipeline_cache, &[info], None)
             .map_err(|_| RenderError::InitFailed("Failed to create compute pipeline".into()))?
             .0[0];
 
@@ -1661,7 +1664,7 @@ impl Renderer {
             .subpass(0);
 
         self.pipeline = device
-            .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
+            .create_graphics_pipelines(self.pipeline_cache, &[info], None)
             .map_err(|_| RenderError::InitFailed("Failed to create graphics pipeline".into()))?
             .0[0];
 
@@ -1789,7 +1792,7 @@ impl Renderer {
             .subpass(0);
 
         self.shadow_pipeline = device
-            .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
+            .create_graphics_pipelines(self.pipeline_cache, &[info], None)
             .map_err(|_| RenderError::InitFailed("Failed to create shadow pipeline".into()))?
             .0[0];
 
@@ -1836,6 +1839,13 @@ impl Renderer {
             self.in_flight_fences[i] = device.create_fence(&fence_info, None).unwrap();
         }
         self.current_frame = 0;
+        Ok(())
+    }
+
+    unsafe fn create_pipeline_cache(&mut self) -> Result<(), RenderError> {
+        let device = self.device.as_ref().unwrap();
+        let info = vk::PipelineCacheCreateInfo::builder();
+        self.pipeline_cache = device.create_pipeline_cache(&info, None).unwrap();
         Ok(())
     }
 
@@ -2773,6 +2783,7 @@ impl Renderer {
             self.graphics_queue,
             self.swapchain_format,
             self.depth_format,
+            self.pipeline_cache,
         )
     }
 
@@ -2862,6 +2873,9 @@ impl Renderer {
             device.destroy_semaphore(self.image_available_semaphores[i], None);
             self.image_available_semaphores[i] = vk::Semaphore::null();
         }
+
+        device.destroy_pipeline_cache(self.pipeline_cache, None);
+        self.pipeline_cache = vk::PipelineCache::null();
 
         device.destroy_command_pool(self.command_pool, None);
         self.command_pool = vk::CommandPool::null();

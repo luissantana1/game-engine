@@ -46,6 +46,7 @@ impl ImGuiOverlay {
         graphics_queue: vk::Queue,
         color_format: vk::Format,
         depth_format: vk::Format,
+        pipeline_cache: vk::PipelineCache,
     ) -> Self {
         let mut ctx = imgui::Context::create();
         ctx.set_ini_filename(None);
@@ -221,7 +222,7 @@ impl ImGuiOverlay {
             device.create_pipeline_layout(&info, None).unwrap()
         };
 
-        let pipeline = Self::create_pipeline(device, render_pass, pipeline_layout);
+        let pipeline = Self::create_pipeline(device, render_pass, pipeline_layout, pipeline_cache);
 
         Self {
             ctx,
@@ -614,6 +615,7 @@ impl ImGuiOverlay {
         device: &Device,
         render_pass: vk::RenderPass,
         pipeline_layout: vk::PipelineLayout,
+        pipeline_cache: vk::PipelineCache,
     ) -> vk::Pipeline {
         let vert = Self::create_shader_module(device, IMGUI_VERT_SHADER);
         let frag = Self::create_shader_module(device, IMGUI_FRAG_SHADER);
@@ -730,7 +732,7 @@ impl ImGuiOverlay {
             .subpass(0);
 
         let pipeline = device
-            .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
+            .create_graphics_pipelines(pipeline_cache, &[info], None)
             .unwrap()
             .0[0];
 
