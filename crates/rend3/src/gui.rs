@@ -294,6 +294,10 @@ impl ImGuiOverlay {
         self.ctx.frame()
     }
 
+    pub fn end_frame(&mut self) {
+        self.ctx.render();
+    }
+
     pub unsafe fn record_render(
         &mut self,
         device: &Device,

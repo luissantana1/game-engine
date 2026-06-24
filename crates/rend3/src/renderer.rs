@@ -766,14 +766,48 @@ impl Renderer {
             device.cmd_end_render_pass(command_buffer);
 
             if let Some(gui) = gui {
-                gui.record_render(
-                    device,
-                    self.instance.as_ref().unwrap(),
-                    self.physical_device,
+                if MSAA_ENABLED {
+                    gui.record_render(
+                        device,
+                        self.instance.as_ref().unwrap(),
+                        self.physical_device,
+                        command_buffer,
+                        image_index,
+                        self.swapchain_extent.width,
+                        self.swapchain_extent.height,
+                    );
+                } else {
+                    gui.end_frame();
+                }
+            }
+
+            if !MSAA_ENABLED {
+                let present_barrier = vk::ImageMemoryBarrier::builder()
+                    .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(self.swapchain_images[image_index])
+                    .subresource_range(
+                        vk::ImageSubresourceRange::builder()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .base_mip_level(0)
+                            .level_count(1)
+                            .base_array_layer(0)
+                            .layer_count(1),
+                    )
+                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                    .dst_access_mask(vk::AccessFlags::empty());
+
+                let present_barriers = &[present_barrier];
+                device.cmd_pipeline_barrier(
                     command_buffer,
-                    image_index,
-                    self.swapchain_extent.width,
-                    self.swapchain_extent.height,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                    vk::DependencyFlags::empty(),
+                    &[] as &[vk::MemoryBarrier],
+                    &[] as &[vk::BufferMemoryBarrier],
+                    present_barriers,
                 );
             }
 
@@ -1452,7 +1486,7 @@ impl Renderer {
                 .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
                 .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
                 .initial_layout(vk::ImageLayout::UNDEFINED)
-                .final_layout(vk::ImageLayout::PRESENT_SRC_KHR);
+                .final_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
 
             let depth_att = vk::AttachmentDescription::builder()
                 .format(self.depth_format)
