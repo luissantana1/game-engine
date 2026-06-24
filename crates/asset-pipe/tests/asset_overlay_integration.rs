@@ -51,7 +51,7 @@ fn test_resolve_with_mod_overlay() {
 
     let manifest =
         ModManifest::from_file(&dir.path().join("mod-a/mod.json").to_string_lossy()).unwrap();
-    let overlay = AssetOverlay::build(&[manifest], dir.path());
+    let overlay = AssetOverlay::build(&[manifest], dir.path(), None);
     let mut server = AssetServer::new(dir.path());
     server.set_mod_overlay(overlay);
 
@@ -71,7 +71,7 @@ fn test_resolve_falls_back_to_base() {
 
     let manifest =
         ModManifest::from_file(&dir.path().join("mod-a/mod.json").to_string_lossy()).unwrap();
-    let overlay = AssetOverlay::build(&[manifest], dir.path());
+    let overlay = AssetOverlay::build(&[manifest], dir.path(), None);
     let mut server = AssetServer::new(dir.path());
     server.set_mod_overlay(overlay);
 
@@ -90,7 +90,7 @@ fn test_higher_priority_wins() {
     let manifest_high =
         ModManifest::from_file(&dir.path().join("mod-high/mod.json").to_string_lossy()).unwrap();
 
-    let overlay = AssetOverlay::build(&[manifest_low, manifest_high], dir.path());
+    let overlay = AssetOverlay::build(&[manifest_low, manifest_high], dir.path(), None);
     let mut server = AssetServer::new(dir.path());
     server.set_mod_overlay(overlay);
 

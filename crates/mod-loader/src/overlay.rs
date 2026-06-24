@@ -1,3 +1,4 @@
+use crate::filter::ModFilter;
 use crate::ModManifest;
 use std::path::{Path, PathBuf};
 
@@ -32,9 +33,21 @@ impl AssetOverlay {
         }
     }
 
-    pub fn build(manifests: &[ModManifest], base_dir: &Path) -> Self {
+    /// Build a priority-sorted asset overlay from manifests.
+    /// Disabled mods (per manifest.enabled) are excluded.
+    ///
+    /// When `filter` is `Some`, the filter is also applied
+    /// (mod names in the filter's disabled set are excluded).
+    /// When `None`, only the manifest-level `enabled` flag is honored.
+    pub fn build(
+        manifests: &[ModManifest],
+        base_dir: &Path,
+        filter: Option<&ModFilter>,
+    ) -> Self {
         let mut entries: Vec<OverlayEntry> = manifests
             .iter()
+            .filter(|m| m.enabled)
+            .filter(|m| filter.map(|f| f.is_enabled(&m.name)).unwrap_or(true))
             .flat_map(|m| {
                 let mod_dir = base_dir.join(&m.name);
                 m.assets.iter().map(move |asset| OverlayEntry {

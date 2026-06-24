@@ -157,7 +157,7 @@ pub fn scan_mod_dir(mod_root: &Path) -> Result<LoadedMods, ModLoadError> {
 
     let (manifests, mod_dirs): (Vec<ModManifest>, Vec<PathBuf>) = parsed.into_iter().unzip();
 
-    let overlay = AssetOverlay::build(&manifests, mod_root);
+    let overlay = AssetOverlay::build(&manifests, mod_root, None);
     Ok(LoadedMods {
         manifests,
         overlay,

@@ -14,12 +14,22 @@ pub struct ModManifest {
     pub description: Option<String>,
     #[serde(default)]
     pub priority: u32,
+    /// Whether this mod is enabled. Defaults to `true` (mods are
+    /// enabled by default unless the manifest says otherwise).
+    /// Disabled mods are excluded from the asset overlay at build
+    /// time.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
     #[serde(default)]
     pub assets: Vec<String>,
     #[serde(default)]
     pub dependencies: Vec<String>,
     #[serde(default)]
     pub config: HashMap<String, serde_json::Value>,
+}
+
+fn default_enabled() -> bool {
+    true
 }
 
 impl ModManifest {
@@ -45,6 +55,14 @@ mod tests {
         assert_eq!(manifest.name, "test-mod");
         assert_eq!(manifest.version, "1.0.0");
         assert_eq!(manifest.priority, 0);
+        assert!(manifest.enabled, "enabled should default to true");
+    }
+
+    #[test]
+    fn test_parse_disabled_manifest() {
+        let json = r#"{"name":"x","version":"1","enabled":false}"#;
+        let m = ModManifest::from_json(json).unwrap();
+        assert!(!m.enabled);
     }
 
     #[test]

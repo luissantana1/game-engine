@@ -311,9 +311,10 @@ mod tests {
             priority: 100,
             assets: vec!["models/hero.glb".to_string()],
             dependencies: vec![],
+            enabled: true,
             config: std::collections::HashMap::new(),
         };
-        let overlay = mod_loader::overlay::AssetOverlay::build(&[manifest], dir.path());
+        let overlay = mod_loader::overlay::AssetOverlay::build(&[manifest], dir.path(), None);
         let mut server = AssetServer::new(dir.path());
         server.set_mod_overlay(overlay);
         let result = server.load_mesh("models/hero.glb");
@@ -339,9 +340,10 @@ mod tests {
             priority: 50,
             assets: vec!["textures/icon.png".to_string()],
             dependencies: vec![],
+            enabled: true,
             config: std::collections::HashMap::new(),
         };
-        let overlay = mod_loader::overlay::AssetOverlay::build(&[manifest], dir.path());
+        let overlay = mod_loader::overlay::AssetOverlay::build(&[manifest], dir.path(), None);
         let mut server = AssetServer::new(dir.path());
         server.set_mod_overlay(overlay);
         let result = server.load_texture("textures/icon.png");
