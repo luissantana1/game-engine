@@ -16,11 +16,13 @@
 #![warn(unreachable_pub)]
 
 pub mod animation;
+pub mod animator;
 pub mod error;
 pub mod keyframe;
 pub mod player;
 
 pub use animation::{blend_vec3, slerp, Animation, RotKeyframe};
+pub use animator::Animator;
 pub use error::AnimationError;
 pub use keyframe::Keyframe;
 pub use player::AnimationPlayer;
