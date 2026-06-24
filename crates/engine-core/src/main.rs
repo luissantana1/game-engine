@@ -20,7 +20,7 @@ use engine_core::components::{
 use engine_core::fps::FpsCounter;
 use engine_core::net::client::NetClient;
 use engine_core::systems::{
-    input_to_move_dir_system, movement_system, world_to_renderables_system,
+    animation_system, input_to_move_dir_system, movement_system, world_to_renderables_system,
 };
 use futures::executor::ThreadPool;
 use matchbox_socket::WebRtcSocketBuilder;
@@ -457,6 +457,11 @@ impl ApplicationHandler for App {
                             remote: vec![],
                         };
                         let result = session.advance_frame(&inputs);
+                        // Advance any animations on this fixed step.
+                        // Called outside the schedule because the
+                        // animation system takes (world, dt) instead of
+                        // (world, &FrameInputs, &FrameMeta).
+                        animation_system(session.world_mut(), FIXED_DT);
                         if !result.events.is_empty() {
                             self.synctest_events = result.events;
                         }
@@ -477,6 +482,9 @@ impl ApplicationHandler for App {
                             },
                         );
                         let result = session.advance_frame();
+                        // Advance any animations on this fixed step
+                        // (same rationale as above).
+                        animation_system(session.world_mut(), FIXED_DT);
                         if !result.events.is_empty() {
                             self.synctest_events = result.events;
                         }
