@@ -353,7 +353,7 @@ impl Renderer {
             self.create_depth_objects(&instance)?;
             self.create_msaa_color_objects(&instance)?;
             self.create_framebuffers()?;
-            self.create_command_buffers()?;
+            self.create_command_pools(&instance)?;
             self.images_in_flight
                 .resize(self.swapchain_images.len(), vk::Fence::null());
             self.write_descriptor_set()?;
@@ -2046,6 +2046,7 @@ impl Renderer {
         Ok(())
     }
 
+    #[allow(dead_code)]
     unsafe fn create_command_buffers(&mut self) -> Result<(), RenderError> {
         let device = self.device.as_ref().unwrap();
         let info = vk::CommandBufferAllocateInfo::builder()
