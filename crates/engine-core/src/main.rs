@@ -314,6 +314,49 @@ impl ApplicationHandler for App {
 
         register_game_components(session.registry_mut());
 
+        // Load mods if --mod-dir was provided. Mods are loaded AFTER
+        // register_game_components so that their components (Transform,
+        // MeshRef) are part of the rollback registry and sync across peers.
+        if let Some(mod_dir_str) = self.args.mod_dir.as_deref() {
+            let mod_dir = std::path::Path::new(mod_dir_str);
+            match engine_core::mod_loading::scan_mod_dir(mod_dir) {
+                Ok(loaded) => {
+                    tracing::info!(
+                        "loaded {} mod(s) from {}: {:?}",
+                        loaded.len(),
+                        mod_dir.display(),
+                        loaded
+                            .manifests
+                            .iter()
+                            .map(|m| format!("{}({})", m.name, m.priority))
+                            .collect::<Vec<_>>()
+                    );
+
+                    // Spawn one ECS entity per mod asset. The entities are
+                    // rollback-aware because Transform + MeshRef are
+                    // registered components.
+                    match engine_core::mod_entities::spawn_mod_entities(
+                        session.world_mut(),
+                        &loaded,
+                        &engine_core::mod_entities::ModEntityConfig::default(),
+                    ) {
+                        Ok(spawned) => {
+                            tracing::info!(
+                                "spawned {} mod entity(ies) into rollback world",
+                                spawned.len()
+                            );
+                        }
+                        Err(e) => {
+                            tracing::warn!("failed to spawn mod entities: {e}");
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("failed to load mods from {}: {e}", mod_dir.display());
+                }
+            }
+        }
+
         let scene_root = session.world_mut().spawn(());
         session
             .world_mut()
