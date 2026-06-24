@@ -20,16 +20,25 @@ pub mod error;
 pub mod keyframe;
 pub mod player;
 
-pub use animation::Animation;
+pub use animation::{Animation, RotKeyframe};
 pub use error::AnimationError;
 pub use keyframe::Keyframe;
 pub use player::AnimationPlayer;
 
 /// Linear interpolation between two `Vector3<f32>` values.
 ///
-/// Defined here (re-exported in the [`animation`] module) so it is
-/// available to other modules without circular dependencies.
+/// Returns `a + (b - a) * t`. Caller is responsible for clamping
+/// `t` to `[0.0, 1.0]` if needed; this function does not clamp.
+///
+/// See `specs/005-animation-system/contracts/animation-system-interface.md`
+/// section 2.1.
 #[inline]
-pub fn lerp_vec3(a: cgmath::Vector3<f32>, b: cgmath::Vector3<f32>, t: f32) -> cgmath::Vector3<f32> {
+pub fn lerp(a: cgmath::Vector3<f32>, b: cgmath::Vector3<f32>, t: f32) -> cgmath::Vector3<f32> {
     a + (b - a) * t
+}
+
+/// Saturate `t` to the range `[0.0, 1.0]`.
+#[inline]
+pub fn saturate(t: f32) -> f32 {
+    t.clamp(0.0, 1.0)
 }
