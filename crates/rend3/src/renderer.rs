@@ -2057,6 +2057,80 @@ impl Renderer {
         Ok(())
     }
 
+    #[allow(dead_code)]
+    unsafe fn record_secondary_command_buffers(
+        &mut self,
+        device: &Device,
+        image_index: usize,
+        scene: &Scene,
+    ) {
+        let pool = self.command_pools[image_index];
+
+        device
+            .reset_command_pool(pool, vk::CommandPoolResetFlags::empty())
+            .unwrap();
+
+        if self.secondary_command_buffers.len() != self.command_pools.len() {
+            self.secondary_command_buffers
+                .resize(self.command_pools.len(), Vec::new());
+        }
+
+        let renderable_count = scene.renderables.len();
+        let allocate_info = vk::CommandBufferAllocateInfo::builder()
+            .command_pool(pool)
+            .level(vk::CommandBufferLevel::SECONDARY)
+            .command_buffer_count(renderable_count as u32);
+
+        let allocated = device
+            .allocate_command_buffers(&allocate_info)
+            .unwrap_or_default();
+        self.secondary_command_buffers[image_index] = allocated;
+
+        for (i, renderable) in scene.renderables.iter().enumerate() {
+            if self.secondary_command_buffers[image_index].len() <= i {
+                break;
+            }
+            let cmd = self.secondary_command_buffers[image_index][i];
+            let mesh = match self.mesh_cache.get(&renderable.mesh) {
+                Some(m) => m,
+                None => continue,
+            };
+
+            let inheritance = vk::CommandBufferInheritanceInfo::builder()
+                .render_pass(self.render_pass)
+                .subpass(0)
+                .framebuffer(self.framebuffers[image_index]);
+            let begin = vk::CommandBufferBeginInfo::builder()
+                .flags(vk::CommandBufferUsageFlags::RENDER_PASS_CONTINUE)
+                .inheritance_info(&inheritance);
+            device.begin_command_buffer(cmd, &begin).unwrap();
+
+            let model = Matrix4::from(renderable.transform);
+            let pc = PushConstants {
+                model,
+                base_color: renderable.base_color,
+                metallic: renderable.metallic,
+                roughness: renderable.roughness,
+            };
+            let pc_bytes = std::slice::from_raw_parts(
+                &pc as *const PushConstants as *const u8,
+                size_of::<PushConstants>(),
+            );
+            device.cmd_push_constants(
+                cmd,
+                self.pipeline_layout,
+                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                0,
+                pc_bytes,
+            );
+            device.cmd_bind_vertex_buffers(cmd, 0, &[mesh.vertex_buffer], &[0]);
+            device.cmd_bind_index_buffer(cmd, mesh.index_buffer, 0, vk::IndexType::UINT16);
+            device.cmd_draw_indexed(cmd, mesh.index_count, 1, 0, 0, 0);
+
+            device.end_command_buffer(cmd).unwrap();
+        }
+    }
+
     unsafe fn create_command_pools(&mut self, instance: &Instance) -> Result<(), RenderError> {
         let device = self.device.as_ref().unwrap();
         let indices =
