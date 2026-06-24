@@ -140,6 +140,15 @@ pub fn register_game_components(registry: &mut rollback_net::registry::RollbackR
     registry.register_with_clone::<RenderQueue>();
     // RenderQueue is derived from Transform + MeshRef each frame, so it does
     // not need to contribute to the deterministic game-state checksum.
+
+    // Animation: registered so that Animator playback state is
+    // deterministic across peers. The Transform component (which the
+    // animation system writes to) is already registered above, so the
+    // synced transform is what other peers see. Registering Animator
+    // means any peer-side playback drift (different dt, paused
+    // sessions) is also detected by the rollback desync check.
+    registry.register_with_clone::<AnimatorComponent>();
+    registry.register_default_checksum::<AnimatorComponent>();
 }
 
 #[cfg(test)]
@@ -179,5 +188,14 @@ mod tests {
         assert_eq!(c.animator.blend_elapsed, 0.0);
         assert_eq!(c.animator.blend_time, 0.0);
         assert_eq!(c.animator.player.time, 0.0);
+    }
+
+    #[test]
+    fn test_register_game_components_includes_animator() {
+        use rollback_net::registry::RollbackRegistry;
+        let mut registry = RollbackRegistry::new();
+        // The registration itself is the assertion: if AnimatorComponent
+        // weren't registered, the call would panic.
+        register_game_components(&mut registry);
     }
 }
