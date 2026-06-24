@@ -12,8 +12,8 @@
 //! "level decorations" or "spawned weapons" in a real game. Player-controlled
 //! mod entities should be created separately via the player/entity systems.
 
-use ecs_core::world::World;
 use crate::components::{MeshRef, Transform};
+use ecs_core::world::World;
 use thiserror::Error;
 
 use crate::mod_loading::LoadedMods;
@@ -160,7 +160,6 @@ mod tests {
         );
         fs::write(mod_dir.join("mod.json"), manifest).unwrap();
     }
-
 
     #[test]
     fn test_spawn_no_mods() {

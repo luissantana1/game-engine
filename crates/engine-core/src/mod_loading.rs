@@ -45,7 +45,9 @@ pub enum ModLoadError {
         #[source]
         source: mod_loader::error::ModError,
     },
-    #[error("mod directory name '{dir_name}' does not match manifest name '{manifest_name}' at {path}")]
+    #[error(
+        "mod directory name '{dir_name}' does not match manifest name '{manifest_name}' at {path}"
+    )]
     NameMismatch {
         dir_name: String,
         manifest_name: String,
@@ -118,12 +120,13 @@ pub fn scan_mod_dir(mod_root: &Path) -> Result<LoadedMods, ModLoadError> {
             // No mod.json in this subdirectory, skip it.
             continue;
         }
-        let manifest = ModManifest::from_file(manifest_path.to_str().unwrap_or("")).map_err(|e| {
-            ModLoadError::ParseManifest {
-                path: manifest_path.clone(),
-                source: e,
-            }
-        })?;
+        let manifest =
+            ModManifest::from_file(manifest_path.to_str().unwrap_or("")).map_err(|e| {
+                ModLoadError::ParseManifest {
+                    path: manifest_path.clone(),
+                    source: e,
+                }
+            })?;
 
         // Enforce naming convention: directory name == manifest name.
         let dir_name = mod_dir
@@ -244,7 +247,11 @@ mod tests {
         write_mod(dir.path(), "real-mod", &["x.gltf"]);
         // Create a subdirectory without mod.json
         fs::create_dir_all(dir.path().join("not-a-mod")).unwrap();
-        fs::write(dir.path().join("not-a-mod").join("readme.txt"), "no mod.json here").unwrap();
+        fs::write(
+            dir.path().join("not-a-mod").join("readme.txt"),
+            "no mod.json here",
+        )
+        .unwrap();
         let loaded = scan_mod_dir(dir.path()).unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded.manifests[0].name, "real-mod");

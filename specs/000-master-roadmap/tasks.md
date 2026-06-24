@@ -63,7 +63,8 @@
 
 - [~] T-401 [4.HIGH] [003] WebRTC signaling + UDP socket layer (`rollback-net/src/transport.rs`) → T-409, T-410 | ExtrBevy pt1
   (partial: UDP `Transport` trait + `UdpTransport` done; WebRTC/`matchbox_socket` variant not started)
-- [ ] T-402 [4.HIGH] [003] SessionBuilder: num_players, input_delay (`rollback-net/src/session.rs`) → T-206 | ExtrBevy pt1
+- [x] T-402 [4.HIGH] [003] SessionBuilder: num_players, input_delay (`rollback-net/src/simulation.rs`) → T-206 | ExtrBevy pt1
+  (`SessionBuilder` struct + `with_num_players`/`with_input_delay`/`with_rollback_window`/`with_desync_detection`/`with_schedule`/`with_registry`/`start_synctest_session`; 7 unit tests; used in engine-core main.rs. Implementation landed in `simulation.rs` instead of `session.rs` as the original task suggested; functionally complete.)
 - [x] T-403 [4.HIGH] [003] P2P session: `start_p2p_session(channel)` (`rollback-net/src/session.rs`) → T-401, T-402 | ExtrBevy pt1
   (`GgrsGameSession::new_p2p` wraps ggrs 0.11 + matchbox_socket 0.14 `WebRtcChannel`; wired in `engine-core` via `--matchbox`)
 - [x] T-404 [4.MEDIUM] [003] Camera follow (non-rollback) (`engine-core/src/systems.rs`) → T-103 | ExtrBevy pt2
@@ -83,7 +84,8 @@
 
 - [x] T-501 [5.HIGH] [ALL] Wire rollback → ECS → rend3 in engine-core (`engine-core/src/main.rs`) → T-103, T-106, T-202, T-301, T-403 | All specs
   (GameSession + GgrsGameSession drive ECS components; game systems update Transform/MoveDir/Velocity; `world_to_renderables_system` rebuilds `RenderQueue`; camera follows local player; fixed 60 Hz timestep; `--synctest`, offline, and `--matchbox` P2P paths wired)
-- [ ] T-502 [5.MEDIUM] [ALL] Mod-loaded assets with rollback entities (`engine-core/src/`) → T-501 | 001 US3
+- [x] T-502 [5.MEDIUM] [ALL] Mod-loaded assets with rollback entities (`engine-core/src/`) → T-501 | 001 US3
+  (`mod_loading::scan_mod_dir` parses mod manifests from a directory; `mod_entities::spawn_mod_entities` spawns Transform + MeshRef entities into the rollback world; wired into `App::resumed` via `--mod-dir <path>`; 18 unit tests; mod assets are rollback-aware because Transform + MeshRef are registered components; fail-soft on bad mod dir)
 - [x] T-503 [5.MEDIUM] [ALL] Full CLI: `--synctest`, `--input-delay`, `--mod-dir`, `--port`, `--connect` (`engine-core/src/args.rs`) → T-501 | ExtrBevy pt3.5
 - [ ] T-504 [5.MEDIUM] [ALL] CI/CD: GitHub Actions, wasm build (`.github/workflows/`) → T-501 | BSE ch.7
 - [ ] T-505 [5.LOW] [ALL] Rustdoc for all public APIs → T-501 | —
