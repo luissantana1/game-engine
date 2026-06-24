@@ -1,0 +1,65 @@
+# Engine Troubleshooting
+
+**Date**: 2026-06-24
+
+This document captures runtime warnings/errors that are **not** caused by our code, plus how to address them. The intent is so that future contributors (or future-us) don't chase non-issues.
+
+---
+
+## Vulkan Loader warnings (out of our control)
+
+When running the engine, you may see these on startup. They come from the **Vulkan Loader** (an OS-level component that runs before our app), not from our renderer code. The Vulkan Loader is invoked by `LibloadingLoader::new(LIBRARY)` in `renderer.rs:209` and prints these messages before our first line of code runs.
+
+### 1. `windows_read_data_files_in_registry: Registry lookup failed to get layer manifest files` (×3)
+
+**Source**: Vulkan Loader's `windows_read_data_files_in_registry` — looks up layer manifests under `HKEY_LOCAL_MACHINE\SOFTWARE\Khronos\Vulkan\ImplicitLayers` (and the explicit variant).
+
+**Why it happens**: The Vulkan SDK installer normally creates these registry entries. If the registry is missing them, the loader falls through to other discovery mechanisms (filesystem scan, `VK_LAYER_PATH` env var). The 3× repetition is the loader trying multiple paths before giving up on the registry.
+
+**Impact**: **None** — the loader still finds layers via the env var (see warning #2 below). It's a noise message.
+
+**Fix options** (all OS/env level, not code):
+
+| Path | Command | Effect |
+|------|---------|--------|
+| A. Reinstall Vulkan SDK | Run SDK installer in "Repair" mode | Restores registry entries |
+| B. Set `VK_LAYER_PATH` env var | `setx VK_LAYER_PATH "C:\VulkanSDK\1.3.X.X\Bin"` (adjust version) | Loader finds manifests without needing registry |
+| C. Leave as-is | — | Loader still works; just noisy output |
+
+**Recommendation**: Option B is a single-command fix. Or option C (ignore) is fine.
+
+### 2. `env var 'VK_INSTANCE_LAYERS' defined and adding layers "VK_LAYER_KHRONOS_validation"` (×2)
+
+**Source**: Vulkan Loader logging that it's honoring your `VK_INSTANCE_LAYERS` env var. Despite the `WARNING` prefix, this is a **status message**, not an error. The loader is saying "I see your env var, applying it."
+
+**Why it happens**: The environment variable `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` is set in your shell (or via Windows Environment Variables panel, or by a tool like Vulkan Configurator).
+
+**Impact**: **None** — the validation layer is being enabled, which is what you want for development.
+
+**Fix options**:
+
+| Path | Command | Effect |
+|------|---------|--------|
+| A. Unset the env var | `Remove-Item Env:VK_INSTANCE_LAYERS` (current session) or `setx VK_INSTANCE_LAYERS ""` (persistent) | Loader stops logging; layer no longer auto-enabled |
+| B. Leave as-is | — | Validation is enabled; matches what `VALIDATION_ENABLED` does in `renderer.rs:46` (`cfg!(debug_assertions)`) |
+
+**Recommendation**: If you want validation, leave it. If you want a quieter log, unset it — but then you'll need to rely on `VALIDATION_ENABLED` (debug builds only) for validation.
+
+---
+
+## Warnings we have fixed in our code
+
+| Warning | Status | Fix commit |
+|---------|--------|------------|
+| `loader_create_device_chain: Using deprecated and ignored 'ppEnabledLayerNames' member of 'VkDeviceCreateInfo'` | ✅ Fixed (Step 5.0) | Removed `enabled_layer_names` from `DeviceCreateInfo` in `renderer.rs::create_logical_device` — the instance layer (set in `create_instance`) is the only place that matters in Vulkan 1.1+ |
+
+---
+
+## What to do if you see other warnings
+
+If a new warning appears in the engine's output, before debugging:
+
+1. **Check the prefix** — is it `[Vulkan Loader]`, `[VK_LAYER_*]`, or our app's own output? Loader/layer messages are not our code.
+2. **Check the severity** — `WARNING` is informational in most Vulkan contexts; only `ERROR` requires action.
+3. **Check `cargo run` exit code** — if it's 0, the engine ran successfully regardless of the log noise.
+4. **If unsure**, run with `RUST_LOG=trace` to see all our app's debug output, separate it from loader noise.

@@ -1237,12 +1237,6 @@ impl Renderer {
             })
             .collect::<Vec<_>>();
 
-        let layers = if VALIDATION_ENABLED {
-            vec![VALIDATION_LAYER.as_ptr()]
-        } else {
-            vec![]
-        };
-
         let extensions = DEVICE_EXTENSIONS
             .iter()
             .map(|n| n.as_ptr())
@@ -1251,7 +1245,6 @@ impl Renderer {
 
         let info = vk::DeviceCreateInfo::builder()
             .queue_create_infos(&queue_infos)
-            .enabled_layer_names(&layers)
             .enabled_extension_names(&extensions)
             .enabled_features(&features);
 
