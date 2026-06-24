@@ -40,6 +40,19 @@ pub fn slerp(a: Quaternion<f32>, b: Quaternion<f32>, t: f32) -> Quaternion<f32> 
     a.slerp(b, t)
 }
 
+/// Linear blend between two `Vector3<f32>` values.
+///
+/// `blend_vec3(a, b, t) = a * (1.0 - t) + b * t`. Mathematically
+/// equivalent to [`crate::lerp`] but named for semantic clarity:
+/// use `lerp` for interpolating within a single animation track,
+/// use `blend_vec3` for combining two animation tracks (e.g.,
+/// during a transition). Caller is responsible for clamping `t`
+/// to `[0.0, 1.0]` if needed.
+#[inline]
+pub fn blend_vec3(a: Vector3<f32>, b: Vector3<f32>, t: f32) -> Vector3<f32> {
+    a * (1.0 - t) + b * t
+}
+
 /// Animation asset: keyframe tracks for position, rotation, and scale.
 ///
 /// `duration` is the animation length in seconds. `evaluate` clamps
@@ -301,5 +314,23 @@ mod tests {
         assert_eq!(at_start, Quaternion::new(1.0, 0.0, 0.0, 0.0));
         let at_end = sample_quat(&keys, 100.0, Quaternion::new(1.0, 0.0, 0.0, 0.0));
         assert_eq!(at_end, Quaternion::from_angle_z(Deg(180.0)));
+    }
+
+    #[test]
+    fn test_blend_vec3_midpoint() {
+        let a = Vector3::new(0.0, 0.0, 0.0);
+        let b = Vector3::new(2.0, 0.0, 0.0);
+        let mid = blend_vec3(a, b, 0.5);
+        assert_eq!(mid, Vector3::new(1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn test_blend_vec3_edge_values() {
+        let a = Vector3::new(1.0, 2.0, 3.0);
+        let b = Vector3::new(7.0, 8.0, 9.0);
+        // t=0 returns a
+        assert_eq!(blend_vec3(a, b, 0.0), a);
+        // t=1 returns b
+        assert_eq!(blend_vec3(a, b, 1.0), b);
     }
 }

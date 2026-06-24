@@ -20,7 +20,7 @@ pub mod error;
 pub mod keyframe;
 pub mod player;
 
-pub use animation::{Animation, RotKeyframe};
+pub use animation::{blend_vec3, slerp, Animation, RotKeyframe};
 pub use error::AnimationError;
 pub use keyframe::Keyframe;
 pub use player::AnimationPlayer;
