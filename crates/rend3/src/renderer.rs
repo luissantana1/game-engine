@@ -373,18 +373,13 @@ impl Renderer {
             let device = self.device.as_ref().unwrap().clone();
             let instance = self.instance.as_ref().unwrap().clone();
             if let Err(e) = device.device_wait_idle() {
-                // Step 4 (intel workaround): on Intel GPUs, this
-                // can return VK_ERROR_DEVICE_LOST during a swapchain
-                // recreation triggered by window resize, but the
-                // device is actually still usable. The driver just
-                // hasn't fully recovered its internal state. We
-                // log the warning and proceed with the recreate
-                // anyway; if the device is genuinely lost, the next
-                // operation will fail and we'll mark the device as
-                // lost in render_frame's error path.
                 eprintln!(
-                    "WARN: device_wait_idle failed: {e} (Intel GPU quirk during resize; proceeding)"
+                    "WARN: device_wait_idle failed: {e} (device lost; will retry in {} frames)",
+                    DEVICE_LOST_RETRY_FRAMES
                 );
+                self.is_device_alive = false;
+                self.device_lost_retry_frames = DEVICE_LOST_RETRY_FRAMES;
+                return Err(RenderError::InitFailed(format!("Device lost: {e}")));
             }
             self.destroy_swapchain_objects(&device);
             self.destroy_light_cull_buffers(&device);
@@ -1408,8 +1403,17 @@ impl Renderer {
             .old_swapchain(vk::SwapchainKHR::null());
 
         let device = self.device.as_ref().unwrap();
-        self.swapchain = device.create_swapchain_khr(&info, None).unwrap();
-        self.swapchain_images = device.get_swapchain_images_khr(self.swapchain).unwrap();
+        // Phase 4 (Intel fix): don't panic on DEVICE_LOST here.
+        // On Intel GPUs, the device may report DEVICE_LOST during
+        // swapchain creation. We return Err instead of unwrapping
+        // so the caller can mark the device as lost and stop
+        // rendering (or attempt full device recreation).
+        self.swapchain = device
+            .create_swapchain_khr(&info, None)
+            .map_err(|e| RenderError::InitFailed(format!("create_swapchain_khr failed: {e}")))?;
+        self.swapchain_images = device
+            .get_swapchain_images_khr(self.swapchain)
+            .map_err(|e| RenderError::InitFailed(format!("get_swapchain_images_khr failed: {e}")))?;
         self.images_in_flight = vec![vk::Fence::null(); self.swapchain_images.len()];
         Ok(())
     }
@@ -3286,30 +3290,180 @@ impl Renderer {
     /// `render_frame` after the device-lost retry counter reaches
     /// zero.
     ///
-    /// Strategy: temporarily mark the device as alive, call
-    /// `vkDeviceWaitIdle` (the Intel driver may have recovered after
-    /// a few frames), and on success call `recreate_swapchain`
-    /// (which will re-create the swapchain without re-entering the
-    /// device-lost branch).
+    /// Strategy: call `reinit_after_device_lost` which destroys
+    /// and recreates the entire logical device plus all
+    /// device-dependent resources. This is the only way to recover
+    /// on Intel GPUs where the device is genuinely lost (not just
+    /// a transient state) after a window resize.
     ///
-    /// On failure, marks the device as lost and sets the retry
-    /// counter for the next attempt.
-    ///
-    /// Returns `true` if the device is alive at the end of this
-    /// call (either it never was lost, or recovery succeeded).
-    /// Returns `false` otherwise.
+    /// Returns `true` if recovery succeeded, `false` otherwise.
     fn try_recover_from_device_lost(&mut self, window: &Window) -> bool {
-        // Temporarily mark alive so the recreate_swapchain call
-        // doesn't short-circuit on the `if !self.is_device_alive`
-        // check.
-        self.is_device_alive = true;
-        let result = self.recreate_swapchain(window);
-        if result.is_ok() {
+        self.reinit_after_device_lost(window)
+    }
+
+    /// Full device reinitialization after `VK_ERROR_DEVICE_LOST`.
+    ///
+    /// On Intel Iris Xe, when the user maximizes the window, the
+    /// GPU driver reports `VK_ERROR_DEVICE_LOST` on
+    /// `device_wait_idle` AND on subsequent `create_swapchain_khr`
+    /// calls. The device is genuinely lost. To recover, the entire
+    /// logical device must be destroyed and recreated, along with
+    /// all device-dependent resources.
+    ///
+    /// This method:
+    /// 1. Destroys all device-dependent resources (via `cleanup`)
+    /// 2. Creates a new logical device
+    /// 3. Re-runs the device-dependent parts of `init`
+    /// 4. Re-uploads the default cube (custom meshes/textures
+    ///    added after init are LOST; callers must re-upload them)
+    /// 5. Marks the device as alive
+    ///
+    /// Returns `true` on success, `false` if reinit failed.
+    pub fn reinit_after_device_lost(&mut self, window: &Window) -> bool {
+        eprintln!("INFO: attempting full device reinit after DEVICE_LOST");
+
+        // We need a clone of the instance for reinit. The instance
+        // is still valid (only the logical device was lost).
+        let instance = match self.instance.as_ref() {
+            Some(i) => i.clone(),
+            None => {
+                eprintln!("WARN: reinit_after_device_lost: no instance");
+                return false;
+            }
+        };
+
+        unsafe {
+            // Step 1: destroy all device-dependent resources and
+            // the logical device itself.
+            if let Some(device) = self.device.take() {
+                let _ = device.device_wait_idle();
+                self.cleanup(&device, &instance);
+                // device is consumed by cleanup which calls
+                // device.destroy_device(None) at the end.
+                drop(device);
+            }
+
+            // Step 2: create a new logical device.
+            self.device = match self.create_logical_device(&instance) {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    eprintln!("WARN: reinit failed at create_logical_device: {e:?}");
+                    return false;
+                }
+            };
+
+            // Step 3: re-run the device-dependent parts of init.
+            // These mirror the order in `init`.
+            if let Err(e) = self.create_pipeline_cache() {
+                eprintln!("WARN: reinit failed at create_pipeline_cache: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_swapchain(window, &instance) {
+                eprintln!("WARN: reinit failed at create_swapchain: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_swapchain_image_views() {
+                eprintln!("WARN: reinit failed at create_swapchain_image_views: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_render_pass(&instance) {
+                eprintln!("WARN: reinit failed at create_render_pass: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_shadow_render_pass() {
+                eprintln!("WARN: reinit failed at create_shadow_render_pass: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_descriptor_set_layout() {
+                eprintln!("WARN: reinit failed at create_descriptor_set_layout: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_compute_pipeline() {
+                eprintln!("WARN: reinit failed at create_compute_pipeline: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_light_cull_buffers(&instance) {
+                eprintln!("WARN: reinit failed at create_light_cull_buffers: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_pipeline() {
+                eprintln!("WARN: reinit failed at create_pipeline: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_shadow_pipeline() {
+                eprintln!("WARN: reinit failed at create_shadow_pipeline: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_command_pool(&instance) {
+                eprintln!("WARN: reinit failed at create_command_pool: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_depth_objects(&instance) {
+                eprintln!("WARN: reinit failed at create_depth_objects: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_msaa_color_objects(&instance) {
+                eprintln!("WARN: reinit failed at create_msaa_color_objects: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_shadow_map_resources(&instance) {
+                eprintln!("WARN: reinit failed at create_shadow_map_resources: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_framebuffers() {
+                eprintln!("WARN: reinit failed at create_framebuffers: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_shadow_framebuffer() {
+                eprintln!("WARN: reinit failed at create_shadow_framebuffer: {e:?}");
+                return false;
+            }
+            // Re-upload the default cube mesh. This is the only
+            // mesh we have in our demo; production code would also
+            // re-upload user meshes here.
+            if let Err(e) = self.upload_default_cube(&instance) {
+                eprintln!("WARN: reinit failed at upload_default_cube: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_texture_sampler() {
+                eprintln!("WARN: reinit failed at create_texture_sampler: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_default_texture(&instance) {
+                eprintln!("WARN: reinit failed at create_default_texture: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_scene_uniform_buffer(&instance) {
+                eprintln!("WARN: reinit failed at create_scene_uniform_buffer: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_descriptor_pool() {
+                eprintln!("WARN: reinit failed at create_descriptor_pool: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_descriptor_set() {
+                eprintln!("WARN: reinit failed at create_descriptor_set: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_command_pools(&instance) {
+                eprintln!("WARN: reinit failed at create_command_pools: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_sync_objects() {
+                eprintln!("WARN: reinit failed at create_sync_objects: {e:?}");
+                return false;
+            }
+            if let Err(e) = self.create_timestamp_pool(&instance) {
+                eprintln!("WARN: reinit failed at create_timestamp_pool: {e:?}");
+                return false;
+            }
+
+            // Mark the device as alive and clear the retry counter.
+            self.is_device_alive = true;
+            self.device_lost_retry_frames = 0;
+
+            eprintln!("INFO: device reinit succeeded");
             true
-        } else {
-            // Still lost. The recreate_swapchain call set
-            // is_device_alive = false and reset the retry counter.
-            false
         }
     }
 }
