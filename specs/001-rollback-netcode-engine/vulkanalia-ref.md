@@ -86,9 +86,12 @@ let entry = Entry::new(loader)?;
 | Combined image sampler | `/texture/combined_image_sampler.html` |
 | Depth buffering | `/model/depth_buffering.html` |
 | Loading models | `/model/loading_models.html` |
+| Generating mipmaps | `/quality/generating_mipmaps.html` |
+| Multisampling | `/quality/multisampling.html` |
 | Push constants | `/dynamic/push_constants.html` |
 | Recycling command buffers | `/dynamic/recycling_command_buffers.html` |
 | Secondary command buffers | `/dynamic/secondary_command_buffers.html` |
+| Conclusion | `/conclusion.html` |
 
 ## Key Differences from C Vulkan API
 

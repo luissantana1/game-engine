@@ -25,7 +25,7 @@
 
 | Ch | Title | File | Our renderer | Delta | Severity |
 |----|-------|------|-------------|-------|----------|
-| 5 | Base code | `00_base_code.rs` | `App` struct, `main` loop, `EventLoop` | Match | None |
+| 5 | Base code | `00_base_code.rs` | `ApplicationHandler` trait (main.rs), `Renderer` struct as `AppData`, `tracing` instead of `pretty_env_logger` | **Adapted** — winit 0.30 uses `event_loop.run_app(&mut handler)` instead of `event_loop.run(closure)`; `AppData` moved to `rend3::renderer::Renderer`; `anyhow::Result` replaced by `()` + `.expect()`; `#![allow]` block replaced by workspace `rustflags` | 🟡 Minor |
 | 6 | Instance | `01_instance_creation.rs` | `create_instance` | Match (same extensions, layers, debug callback) | None |
 | 7 | Validation layers | `02_validation_layers.rs` | `VALIDATION_ENABLED`, debug callback | Match | None |
 | 8 | Physical devices | `03_physical_device_selection.rs` | `pick_physical_device`, `check_physical_device`, `QueueFamilyIndices` | Match (same pattern) | None |
@@ -126,9 +126,15 @@ No code. Skip.
 | GPU timestamps | Implemented (`create_timestamp_pool`) | ✅ Already done |
 | Device-lost graceful handling | Implemented (OUT_OF_DATE_KHR + DEVICE_LOST → recreate) | ✅ Already done |
 
-## Anomalies (deviations not covered by the plan)
+## Anomalies (deviations not covered by Steps 1-5)
 
-None found. All differences between our implementation and the vulkanalia tutorial are already captured in Steps 1-5 of the implementation plan.
+| Deviation | Chapters | Why | Impact |
+|-----------|----------|-----|--------|
+| winit 0.30 `ApplicationHandler` replaces winit 0.29 `event_loop.run(closure)` | 5 | winit 0.30 removed `run()` in favor of `run_app()` | All base-code patterns adapted; functionally equivalent |
+| `pretty_env_logger` replaced with `tracing` | 5, 7 | Per project constitution (structured logging) | No impact — logging works identically |
+| `AppData` flattened into `Renderer` struct across multiple files | 5+ | Multi-crate workspace architecture (rend3 owns render state, not main.rs) | Cleaner separation; harder to map 1:1 to tutorial's single-file `AppData` but equivalent |
+| Vertex has no `tex_coord`; textures bound via `update_descriptor_set` at binding 3 | 30 | PBR materials use push-constant colors; textures are optional (GLTF-loaded) | Functionally equivalent — combined image sampler still works |
+| Single UBO + descriptor set (not per-swapchain) | 26, 27 | Our UBO is host-coherent + host-visible; per-swapchain disambiguation isn't needed for coherent memory | Slightly less throughput but correct; could migrate to per-swapchain if profiling shows a bottleneck |
 
 ## Key patterns to replicate from the tutorial
 
