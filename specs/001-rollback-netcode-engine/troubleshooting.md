@@ -63,3 +63,23 @@ If a new warning appears in the engine's output, before debugging:
 2. **Check the severity** — `WARNING` is informational in most Vulkan contexts; only `ERROR` requires action.
 3. **Check `cargo run` exit code** — if it's 0, the engine ran successfully regardless of the log noise.
 4. **If unsure**, run with `RUST_LOG=trace` to see all our app's debug output, separate it from loader noise.
+
+---
+
+## `STATUS_INVALID_DEVICE_OBJECT_STATE` (0xC000041D) on Intel Iris Xe
+
+**Symptom**: Engine process exits with `0xc000041d` on first or second frame.
+
+**What it is**: Windows error `STATUS_INVALID_DEVICE_OBJECT_STATE` — the GPU/driver is in an invalid state. The Vulkan call caused the driver to abort, and Windows terminates the process.
+
+**When it happens**:
+- Originally: `cmd_begin_render_pass` for the gui overlay render pass. Workaround: skip the gui Vulkan path when `MSAA_ENABLED = false` (see Step 4 fix in commit `f5336ee`).
+- Re-introduced: secondary command buffers (vulkanalia ch 37) on Intel Iris Xe. Tested 3 variations (TRANSIENT only, TRANSIENT+RESET_COMMAND_BUFFER, pool-reset-before-allocate) — all crashed.
+
+**Resolution for ch 37**: Reverted to the ch 36 pattern (per-image TRANSIENT pool + 1 pre-allocated primary per image + `SubpassContents::INLINE` per-mesh loop). The secondary command buffer infrastructure (per-image pools, `create_command_pools`, `destroy_command_pools`) is in place but `record_secondary_command_buffers` is `#[allow(dead_code)]`.
+
+**Re-enable on non-Intel GPU**:
+1. Verify MSAA on non-Intel GPU (Step 4)
+2. Switch the render pass subpass content from `INLINE` to `SECONDARY_COMMAND_BUFFERS`
+3. Call `record_secondary_command_buffers` in `render_frame` after the primary's `cmd_bind_descriptor_sets`
+4. Replace the per-mesh loop in the primary with `cmd_execute_commands`

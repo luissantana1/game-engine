@@ -21,8 +21,8 @@
 | Status | Count | Chapters |
 |--------|-------|----------|
 | ✅ Done (matches tutorial) | 28 | 6-19, 21-29, 31-33, 35-36 |
-| 🟡 Done (adapted, equivalent) | 3 | 5, 30, 34 |
-| ❌ Not done | 1 | 37 |
+| 🟡 Done (adapted, equivalent) | 4 | 5, 30, 34, 37 |
+| ❌ Not done | 0 | — |
 | 📄 Text-only | 5 | 1-4, 38 |
 | ✨ Extra (not in tutorial) | — | Pipeline cache |
 
@@ -66,7 +66,7 @@
 | 34 | Multisampling | Rendering quality | 🟡 | `29_multisampling.rs` | `renderer.rs::MSAA_ENABLED=false` const gate; `get_max_msaa_samples`, MSAA color/depth/resolve, sample_rate_shading | Disabled on Intel (driver crash 0xC000041D). MSAA is not the root cause — gui's cmd_begin_render_pass on swapchain image crashes on Intel regardless | **Verify on non-Intel GPU** |
 | 35 | Push constants | Dynamic scenes | ✅ | `30_push_constants.rs` | `renderer.rs::PushConstants` struct, `cmd_push_constants` (shadow + main) | — | — |
 | 36 | Recycling command buffers | Dynamic scenes | ✅ | `31_recycling_command_buffers.rs` | `renderer.rs::render_frame` uses `reset_command_pool` per frame | Implemented as the "best" option per tutorial | — |
-| 37 | Secondary command buffers | Dynamic scenes | ❌ | `32_secondary_command_buffers.rs` | — | Not implemented — all command buffers are PRIMARY | **Step 5** — per-framebuffer TRANSIENT pools, SECONDARY buffers with CommandBufferInheritanceInfo, SubpassContents::SECONDARY_COMMAND_BUFFERS, cmd_execute_commands |
+| 37 | Secondary command buffers | Dynamic scenes | 🟡 Intel incompatible | `32_secondary_command_buffers.rs` | `renderer.rs::record_secondary_command_buffers` (kept as reference) | Implemented and tested; reverted due to 0xC000041D on Intel Iris Xe. Per-image TRANSIENT pools + 1 pre-allocated primary per image + INLINE subpass contents (ch 36 pattern) is used at runtime instead | Documented in troubleshooting.md. Re-enable on non-Intel GPUs |
 | 38 | Conclusion | Conclusion | 📄 | — | — | — | — |
 | ✨ | Pipeline cache | Extra (not in tutorial) | ✅ | — | `renderer.rs::create_pipeline_cache`, passed to all pipelines | Step 3 (commit `02a7836`) | — |
 
@@ -77,4 +77,4 @@
 | 1 | 20 | Multi-frame-in-flight (`MAX_FRAMES_IN_FLIGHT=2`) | ✅ |
 | 3 | Extra | Pipeline cache | ✅ |
 | 4 | 34 | MSAA multisampling | 🟡 (done, gated behind `MSAA_ENABLED=false`) |
-| 5 | 37 | Secondary command buffers | ❌ (not started) |
+| 5 | 37 | Secondary command buffers | 🟡 (Intel-incompatible, reverted) |

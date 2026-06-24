@@ -2134,7 +2134,8 @@ impl Renderer {
         // pool is reset each frame and the primary buffer is re-recorded
         // in place.
         self.command_pools.reserve(self.swapchain_images.len());
-        self.primary_command_buffers.reserve(self.swapchain_images.len());
+        self.primary_command_buffers
+            .reserve(self.swapchain_images.len());
         for _ in 0..self.swapchain_images.len() {
             let info = vk::CommandPoolCreateInfo::builder()
                 .queue_family_index(indices.0)
