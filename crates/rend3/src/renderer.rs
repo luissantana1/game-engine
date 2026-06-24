@@ -459,9 +459,13 @@ impl Renderer {
             }
             self.images_in_flight[image_index] = in_flight_fence;
 
-            if let Err(e) =
-                device.reset_command_pool(self.command_pool, vk::CommandPoolResetFlags::empty())
-            {
+            // Reset the per-image TRANSIENT command pool BEFORE allocating
+            // the primary command buffer. (Old self.command_pool reset
+            // removed — that pool is no longer used for per-frame work.)
+            if let Err(e) = device.reset_command_pool(
+                self.command_pools[image_index],
+                vk::CommandPoolResetFlags::empty(),
+            ) {
                 eprintln!("WARN: reset_command_pool failed: {e}");
                 return FrameResult {
                     gpu_time_us: 0,
@@ -471,15 +475,12 @@ impl Renderer {
             }
 
             // Allocate primary command buffer from per-image TRANSIENT pool.
-            // (Cheap with TRANSIENT flag; pool is reset each frame in
-            // record_secondary_command_buffers.)
+            // (Cheap with TRANSIENT flag; pool was just reset above.)
             let primary_alloc = vk::CommandBufferAllocateInfo::builder()
                 .command_pool(self.command_pools[image_index])
                 .level(vk::CommandBufferLevel::PRIMARY)
                 .command_buffer_count(1);
-            let command_buffer = device
-                .allocate_command_buffers(&primary_alloc)
-                .unwrap()[0];
+            let command_buffer = device.allocate_command_buffers(&primary_alloc).unwrap()[0];
             let info = vk::CommandBufferBeginInfo::builder();
             if let Err(e) = device.begin_command_buffer(command_buffer, &info) {
                 eprintln!("WARN: begin_command_buffer failed: {e}");
@@ -2026,7 +2027,6 @@ impl Renderer {
         Ok(())
     }
 
-    #[allow(dead_code)]
     unsafe fn record_secondary_command_buffers(
         &mut self,
         device: &Device,
@@ -2034,10 +2034,6 @@ impl Renderer {
         scene: &Scene,
     ) {
         let pool = self.command_pools[image_index];
-
-        device
-            .reset_command_pool(pool, vk::CommandPoolResetFlags::empty())
-            .unwrap();
 
         if self.secondary_command_buffers.len() != self.command_pools.len() {
             self.secondary_command_buffers
