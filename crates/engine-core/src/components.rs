@@ -2,6 +2,28 @@ use cgmath::{Matrix4, Quaternion, Vector3};
 use rend3::Renderable;
 use rend3::camera::CameraMode;
 
+/// ECS wrapper around `animation::Animator`. Registered with the
+/// rollback registry (see `register_game_components`) so that
+/// animation playback state is deterministic across peers.
+///
+/// Used by the per-frame `animation_system` in `systems.rs` to
+/// advance the Animator and write the resulting `Transform` back
+/// to the ECS world. See
+/// `specs/005-animation-system/spec-animation-system.md` section
+/// 3 for the contract.
+#[derive(Debug, Clone)]
+pub struct AnimatorComponent {
+    pub animator: animation::Animator,
+}
+
+impl Default for AnimatorComponent {
+    fn default() -> Self {
+        Self {
+            animator: animation::Animator::new(animation::Animation::default()),
+        }
+    }
+}
+
 /// Local-space transform for an entity.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
@@ -148,5 +170,14 @@ mod tests {
     fn test_mesh_ref_default_is_cube() {
         let m = MeshRef::default();
         assert_eq!(m.mesh_handle, rend3::renderer::DEFAULT_CUBE_HANDLE);
+    }
+
+    #[test]
+    fn test_animator_component_default_has_empty_animator() {
+        let c = AnimatorComponent::default();
+        assert!(!c.animator.is_blending());
+        assert_eq!(c.animator.blend_elapsed, 0.0);
+        assert_eq!(c.animator.blend_time, 0.0);
+        assert_eq!(c.animator.player.time, 0.0);
     }
 }
