@@ -154,6 +154,10 @@ pub struct Renderer {
     framebuffers: Vec<vk::Framebuffer>,
     command_pool: vk::CommandPool,
     command_buffers: Vec<vk::CommandBuffer>,
+    #[allow(dead_code)]
+    command_pools: Vec<vk::CommandPool>,
+    #[allow(dead_code)]
+    secondary_command_buffers: Vec<Vec<vk::CommandBuffer>>,
     image_available_semaphores: [vk::Semaphore; MAX_FRAMES_IN_FLIGHT],
     render_finished_semaphores: [vk::Semaphore; MAX_FRAMES_IN_FLIGHT],
     in_flight_fences: [vk::Fence; MAX_FRAMES_IN_FLIGHT],
@@ -239,6 +243,8 @@ impl Renderer {
             framebuffers: Vec::new(),
             command_pool: vk::CommandPool::null(),
             command_buffers: Vec::new(),
+            command_pools: Vec::new(),
+            secondary_command_buffers: Vec::new(),
             image_available_semaphores: [vk::Semaphore::null(); MAX_FRAMES_IN_FLIGHT],
             render_finished_semaphores: [vk::Semaphore::null(); MAX_FRAMES_IN_FLIGHT],
             in_flight_fences: [vk::Fence::null(); MAX_FRAMES_IN_FLIGHT],
