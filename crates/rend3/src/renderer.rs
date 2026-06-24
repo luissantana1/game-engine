@@ -213,9 +213,21 @@ pub struct Renderer {
     /// during swapchain recreation). When false, `render_frame` and
     /// `recreate_swapchain` short-circuit to avoid an infinite loop
     /// of failed recreates. The engine keeps running but stops
-    /// rendering; the user should restart.
+    /// rendering.
     is_device_alive: bool,
+    /// Countdown of frames before retrying device recovery. Set to
+    /// `DEVICE_LOST_RETRY_FRAMES` when the device is lost; decremented
+    /// each frame; at zero, `render_frame` tries to recover by
+    /// calling `vkDeviceWaitIdle` and (on success)
+    /// `recreate_swapchain`.
+    device_lost_retry_frames: u32,
 }
+
+/// How many frames to wait between device-recovery attempts after a
+/// `VK_ERROR_DEVICE_LOST`. On Intel GPUs the driver may need a few
+/// frames to clean up internal state before the next
+/// `vkDeviceWaitIdle` succeeds. 60 frames ≈ 1 second at 60 Hz.
+const DEVICE_LOST_RETRY_FRAMES: u32 = 60;
 
 impl Renderer {
     pub fn new(window: &Window, config: RenderConfig) -> Result<Self, RenderError> {
@@ -237,6 +249,7 @@ impl Renderer {
             instance: Some(instance),
             device: None,
             is_device_alive: true,
+            device_lost_retry_frames: 0,
             surface,
             physical_device: vk::PhysicalDevice::null(),
             graphics_queue: vk::Queue::null(),
@@ -347,21 +360,25 @@ impl Renderer {
     }
 
     pub fn recreate_swapchain(&mut self, window: &Window) -> Result<(), RenderError> {
-        // Step 4 (minimal): if the device is already lost, don't try
-        // to recreate - the call would fail again. Caller can check
-        // `is_device_alive()` and surface a "restart the engine"
-        // message to the user.
+        // Step 4 (full): if the device is already lost, don't try
+        // to recreate yet - the call would fail again. The
+        // `render_frame` retry path will attempt recovery after
+        // `DEVICE_LOST_RETRY_FRAMES` frames.
         if !self.is_device_alive {
             return Err(RenderError::InitFailed(
-                "Device lost; engine must be restarted".to_string(),
+                "Device lost; waiting for retry".to_string(),
             ));
         }
         unsafe {
             let device = self.device.as_ref().unwrap().clone();
             let instance = self.instance.as_ref().unwrap().clone();
             if let Err(e) = device.device_wait_idle() {
-                eprintln!("WARN: device_wait_idle failed: {e} (device lost, will stop rendering)");
+                eprintln!(
+                    "WARN: device_wait_idle failed: {e} (device lost; will retry in {} frames)",
+                    DEVICE_LOST_RETRY_FRAMES
+                );
                 self.is_device_alive = false;
+                self.device_lost_retry_frames = DEVICE_LOST_RETRY_FRAMES;
                 return Err(RenderError::InitFailed(format!("Device lost: {e}")));
             }
             self.destroy_swapchain_objects(&device);
@@ -389,10 +406,23 @@ impl Renderer {
         camera: &CameraParams,
         gui: Option<&mut ImGuiOverlay>,
     ) -> FrameResult {
-        // Step 4 (minimal): if the device is lost, skip the frame
-        // entirely. Avoids the infinite loop of failed swapchain
-        // recreates that would otherwise spam the log every frame.
+        // Step 4 (full): if the device was lost, decrement the retry
+        // counter and (when it reaches zero) attempt to recover.
+        // Recovery: try vkDeviceWaitIdle (the driver may have
+        // recovered); on success, try recreate_swapchain.
         if !self.is_device_alive {
+            if self.device_lost_retry_frames > 0 {
+                self.device_lost_retry_frames -= 1;
+            } else {
+                // Try to recover
+                let recovered = self.try_recover_from_device_lost(window);
+                if recovered {
+                    eprintln!("INFO: device recovered after DEVICE_LOST");
+                } else {
+                    // Reset counter and try again later
+                    self.device_lost_retry_frames = DEVICE_LOST_RETRY_FRAMES;
+                }
+            }
             return FrameResult {
                 gpu_time_us: 0,
                 triangles_drawn: 0,
@@ -3245,6 +3275,37 @@ impl Renderer {
     /// stops rendering; the user should restart the process.
     pub fn is_device_alive(&self) -> bool {
         self.is_device_alive
+    }
+
+    /// Attempt to recover from `VK_ERROR_DEVICE_LOST`. Called by
+    /// `render_frame` after the device-lost retry counter reaches
+    /// zero.
+    ///
+    /// Strategy: temporarily mark the device as alive, call
+    /// `vkDeviceWaitIdle` (the Intel driver may have recovered after
+    /// a few frames), and on success call `recreate_swapchain`
+    /// (which will re-create the swapchain without re-entering the
+    /// device-lost branch).
+    ///
+    /// On failure, marks the device as lost and sets the retry
+    /// counter for the next attempt.
+    ///
+    /// Returns `true` if the device is alive at the end of this
+    /// call (either it never was lost, or recovery succeeded).
+    /// Returns `false` otherwise.
+    fn try_recover_from_device_lost(&mut self, window: &Window) -> bool {
+        // Temporarily mark alive so the recreate_swapchain call
+        // doesn't short-circuit on the `if !self.is_device_alive`
+        // check.
+        self.is_device_alive = true;
+        let result = self.recreate_swapchain(window);
+        if result.is_ok() {
+            true
+        } else {
+            // Still lost. The recreate_swapchain call set
+            // is_device_alive = false and reset the retry counter.
+            false
+        }
     }
 }
 
