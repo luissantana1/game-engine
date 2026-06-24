@@ -208,6 +208,13 @@ pub struct Renderer {
     next_mesh_id: u64,
     next_texture_id: u64,
     default_texture_handle: TextureHandle,
+    /// True while the Vulkan device is alive. Set to false when
+    /// `device_wait_idle` returns DEVICE_LOST (Intel GPU driver bug
+    /// during swapchain recreation). When false, `render_frame` and
+    /// `recreate_swapchain` short-circuit to avoid an infinite loop
+    /// of failed recreates. The engine keeps running but stops
+    /// rendering; the user should restart.
+    is_device_alive: bool,
 }
 
 impl Renderer {
@@ -229,6 +236,7 @@ impl Renderer {
             entry: Some(entry),
             instance: Some(instance),
             device: None,
+            is_device_alive: true,
             surface,
             physical_device: vk::PhysicalDevice::null(),
             graphics_queue: vk::Queue::null(),
@@ -339,11 +347,21 @@ impl Renderer {
     }
 
     pub fn recreate_swapchain(&mut self, window: &Window) -> Result<(), RenderError> {
+        // Step 4 (minimal): if the device is already lost, don't try
+        // to recreate - the call would fail again. Caller can check
+        // `is_device_alive()` and surface a "restart the engine"
+        // message to the user.
+        if !self.is_device_alive {
+            return Err(RenderError::InitFailed(
+                "Device lost; engine must be restarted".to_string(),
+            ));
+        }
         unsafe {
             let device = self.device.as_ref().unwrap().clone();
             let instance = self.instance.as_ref().unwrap().clone();
             if let Err(e) = device.device_wait_idle() {
-                eprintln!("WARN: device_wait_idle failed: {e}");
+                eprintln!("WARN: device_wait_idle failed: {e} (device lost, will stop rendering)");
+                self.is_device_alive = false;
                 return Err(RenderError::InitFailed(format!("Device lost: {e}")));
             }
             self.destroy_swapchain_objects(&device);
@@ -371,6 +389,16 @@ impl Renderer {
         camera: &CameraParams,
         gui: Option<&mut ImGuiOverlay>,
     ) -> FrameResult {
+        // Step 4 (minimal): if the device is lost, skip the frame
+        // entirely. Avoids the infinite loop of failed swapchain
+        // recreates that would otherwise spam the log every frame.
+        if !self.is_device_alive {
+            return FrameResult {
+                gpu_time_us: 0,
+                triangles_drawn: 0,
+                draw_calls: 0,
+            };
+        }
         let aspect = self.swapchain_extent.width as f32 / self.swapchain_extent.height as f32;
         let view = camera.view_matrix();
         let proj = camera.projection_matrix(aspect);
@@ -3208,6 +3236,15 @@ impl Renderer {
     /// Returns whether GPU timestamp queries are supported and active.
     pub fn gpu_timestamps_supported(&self) -> bool {
         self.timestamps_supported
+    }
+
+    /// Returns whether the Vulkan device is still alive. After
+    /// `DEVICE_LOST` (Intel GPU driver bug during swapchain
+    /// recreation on window resize), this returns `false` and
+    /// `render_frame` becomes a no-op. The engine keeps running but
+    /// stops rendering; the user should restart the process.
+    pub fn is_device_alive(&self) -> bool {
+        self.is_device_alive
     }
 }
 

@@ -640,6 +640,15 @@ impl ApplicationHandler for App {
                                     .graph_size([280.0, 60.0])
                                     .build();
                                 ui.separator();
+                                // Step 4: surface DEVICE_LOST to the user.
+                                if let Some(renderer) = &self.renderer
+                                    && !renderer.borrow().is_device_alive()
+                                {
+                                    ui.text_colored([1.0, 0.3, 0.3, 1.0], "DEVICE LOST");
+                                    ui.text("Rendering stopped.");
+                                    ui.text("Please restart the engine.");
+                                }
+                                ui.separator();
                                 let state = self
                                     .net_client
                                     .as_ref()
