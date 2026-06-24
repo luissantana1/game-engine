@@ -12,6 +12,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+use animation::{Animation, Animator};
+use engine_core::components::AnimatorComponent;
+use cgmath::{Quaternion, Rotation3, Vector3};
 use ecs_core::EntityId;
 use engine_core::args::CliArgs;
 use engine_core::components::{
@@ -124,6 +127,57 @@ impl App {
             .add_component(id, Transform::new(position));
         session.world_mut().add_component(id, MoveDir::default());
         session.world_mut().add_component(id, Velocity::default());
+        session.world_mut().add_component(
+            id,
+            MeshRef {
+                mesh_handle: rend3::renderer::DEFAULT_CUBE_HANDLE,
+                base_color: color,
+                metallic: 0.0,
+                roughness: 0.5,
+            },
+        );
+        id
+    }
+
+    /// Spawn an entity that loops through a small animation: oscillates
+    /// position on X, rotates 360° about Y, and pulses scale.
+    ///
+    /// This is a demo entity that proves the animation system is
+    /// working end-to-end: `animation_system` (called per fixed step
+    /// in the main loop) advances the Animator, which writes back to
+    /// the `Transform` component, which is then rendered each frame.
+    fn spawn_animated_entity(
+        session: &mut GameSession,
+        position: [f32; 3],
+        color: [f32; 4],
+    ) -> EntityId {
+        let id = session.world_mut().spawn(());
+        session
+            .world_mut()
+            .add_component(id, Transform::new(position));
+
+        // Build the animation: 4-second loop with position, rotation,
+        // and scale keyframes.
+        let mut anim = Animation::new(4.0);
+        // Position: oscillates between (0,0,0) and (3,0,0) on X.
+        anim.add_position_key(0.0, Vector3::new(0.0, 0.0, 0.0));
+        anim.add_position_key(2.0, Vector3::new(3.0, 0.0, 0.0));
+        anim.add_position_key(4.0, Vector3::new(0.0, 0.0, 0.0));
+        // Rotation: full 360° spin about Y.
+        anim.add_rotation_key(0.0, Quaternion::from_angle_y(cgmath::Deg(0.0)));
+        anim.add_rotation_key(4.0, Quaternion::from_angle_y(cgmath::Deg(360.0)));
+        // Scale: pulses 1.0 -> 1.5 -> 1.0.
+        anim.add_scale_key(0.0, Vector3::new(1.0, 1.0, 1.0));
+        anim.add_scale_key(2.0, Vector3::new(1.5, 1.5, 1.5));
+        anim.add_scale_key(4.0, Vector3::new(1.0, 1.0, 1.0));
+
+        session.world_mut().add_component(
+            id,
+            AnimatorComponent {
+                animator: Animator::new(anim),
+            },
+        );
+
         session.world_mut().add_component(
             id,
             MeshRef {
@@ -370,6 +424,11 @@ impl ApplicationHandler for App {
                 mode: rend3::camera::CameraMode::orbit(0.0, 0.0, 5.0, [-0.75, 0.0, 0.0]),
             },
         );
+
+        // Demo animated entity: a green cube that oscillates, rotates,
+        // and pulses scale. Visible from frame 1; `animation_system`
+        // (wired in the main loop) drives its Transform each step.
+        Self::spawn_animated_entity(&mut session, [1.5, 0.0, 0.0], [0.1, 1.0, 0.1, 1.0]);
 
         if self.args.synctest {
             Self::spawn_player(&mut session, 1, [0.75, 0.0, -0.8], [1.0, 0.0, 0.0, 1.0]);
