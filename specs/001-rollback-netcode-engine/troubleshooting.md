@@ -85,7 +85,7 @@ If a new warning appears in the engine's output, before debugging:
 
 **Conclusion**: The `0xC000041D` crash on Intel Iris Xe is a **driver-level issue** with secondary command buffers in render passes that use the swapchain image. None of the documented Vulkan spec variations resolve it. This is confirmed by 5 separate test attempts with different combinations of pool flags, allocation strategies, inheritance info fields, and state-binding locations.
 
-**Status**: Attempt 5 (full tutorial pattern) is **currently active in the code** for testing on a non-Intel GPU. If the user has non-Intel hardware, the smoke test below will indicate whether the secondary command buffer pattern is genuinely supported.
+**Status**: All 5 attempts are **disabled** (not removed) in the current code. The engine runs the ch 36 INLINE pattern (per-mesh loop in primary) which is stable on Intel Iris Xe. The ch 37 implementation (`record_secondary_command_buffers`, per-image `secondary_command_buffers` field, lazy allocation in `create_command_pools`) is kept as `#[allow(dead_code)]` and can be re-enabled on non-Intel hardware. See `ch37-test-plan.md` for the test procedure.
 
 **Test on non-Intel GPU** (NVIDIA/AMD expected):
 ```bash

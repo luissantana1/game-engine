@@ -686,7 +686,7 @@ impl Renderer {
             device.cmd_begin_render_pass(
                 command_buffer,
                 &render_pass_info,
-                vk::SubpassContents::SECONDARY_COMMAND_BUFFERS,
+                vk::SubpassContents::INLINE,
             );
 
             let main_vp = vk::Viewport::builder()
@@ -702,45 +702,75 @@ impl Renderer {
             device.cmd_set_viewport(command_buffer, 0, &[main_vp]);
             device.cmd_set_scissor(command_buffer, 0, &[main_scissor]);
 
-            // Update the texture binding on the shared descriptor set if the
-            // first renderable uses a non-default texture.
-            for renderable in scene.renderables.iter().take(1) {
-                let tex_handle = renderable
-                    .base_color_texture
-                    .unwrap_or(self.default_texture_handle);
-                if let Some(tex) = self.texture_cache.get(&tex_handle) {
-                    let tex_info = vk::DescriptorImageInfo::builder()
-                        .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-                        .image_view(tex.view)
-                        .sampler(self.texture_sampler);
-                    let tex_infos = [tex_info];
-                    let write = vk::WriteDescriptorSet::builder()
-                        .dst_set(self.descriptor_set)
-                        .dst_binding(3)
-                        .dst_array_element(0)
-                        .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                        .image_info(&tex_infos);
-                    device.update_descriptor_sets(&[write], &[] as &[vk::CopyDescriptorSet]);
-                }
-            }
+            device.cmd_bind_pipeline(
+                command_buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.pipeline,
+            );
 
-            // Record per-mesh secondary command buffers and execute them.
-            // Each secondary binds its own pipeline, descriptor set, vertex/
-            // index buffers, and push constants (full vulkanalia ch 37
-            // pattern).
-            let used_secondaries =
-                self.record_secondary_command_buffers(&device, image_index, scene);
-            if used_secondaries > 0 {
-                device.cmd_execute_commands(
-                    command_buffer,
-                    &self.secondary_command_buffers[image_index][..used_secondaries],
-                );
-            }
+            device.cmd_bind_descriptor_sets(
+                command_buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.pipeline_layout,
+                0,
+                &[self.descriptor_set],
+                &[],
+            );
 
             let mut total_triangles = 0u32;
             let mut draw_calls = 0u32;
+            let mut current_texture = self.default_texture_handle;
+
             for renderable in &scene.renderables {
+                let model = Matrix4::from(renderable.transform);
                 if let Some(mesh) = self.mesh_cache.get(&renderable.mesh) {
+                    let tex_handle = renderable
+                        .base_color_texture
+                        .unwrap_or(self.default_texture_handle);
+                    if tex_handle != current_texture {
+                        if let Some(tex) = self.texture_cache.get(&tex_handle) {
+                            let tex_info = vk::DescriptorImageInfo::builder()
+                                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                                .image_view(tex.view)
+                                .sampler(self.texture_sampler);
+                            let tex_infos = [tex_info];
+                            let write = vk::WriteDescriptorSet::builder()
+                                .dst_set(self.descriptor_set)
+                                .dst_binding(3)
+                                .dst_array_element(0)
+                                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                                .image_info(&tex_infos);
+                            device
+                                .update_descriptor_sets(&[write], &[] as &[vk::CopyDescriptorSet]);
+                        }
+                        current_texture = tex_handle;
+                    }
+
+                    let pc = PushConstants {
+                        model,
+                        base_color: renderable.base_color,
+                        metallic: renderable.metallic,
+                        roughness: renderable.roughness,
+                    };
+                    let pc_bytes = std::slice::from_raw_parts(
+                        &pc as *const PushConstants as *const u8,
+                        size_of::<PushConstants>(),
+                    );
+                    device.cmd_push_constants(
+                        command_buffer,
+                        self.pipeline_layout,
+                        vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                        0,
+                        pc_bytes,
+                    );
+                    device.cmd_bind_vertex_buffers(command_buffer, 0, &[mesh.vertex_buffer], &[0]);
+                    device.cmd_bind_index_buffer(
+                        command_buffer,
+                        mesh.index_buffer,
+                        0,
+                        vk::IndexType::UINT16,
+                    );
+                    device.cmd_draw_indexed(command_buffer, mesh.index_count, 1, 0, 0, 0);
                     total_triangles += mesh.index_count / 3;
                     draw_calls += 1;
                 }
@@ -2034,6 +2064,7 @@ impl Renderer {
         Ok(())
     }
 
+    #[allow(dead_code)]
     unsafe fn record_secondary_command_buffers(
         &mut self,
         device: &Device,
