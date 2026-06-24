@@ -4,7 +4,9 @@ use rollback_net::input::direction;
 use rollback_net::input_buffer::FrameInputs;
 use rollback_net::schedule::{FIXED_DT, FrameMeta};
 
-use crate::components::{Camera, MeshRef, MoveDir, Player, RenderQueue, Transform, Velocity};
+use crate::components::{
+    AnimatorComponent, Camera, MeshRef, MoveDir, Player, RenderQueue, Transform, Velocity,
+};
 
 /// Movement speed in world units per second.
 pub const PLAYER_SPEED: f32 = 3.0;
@@ -144,9 +146,86 @@ pub fn world_to_renderables_system(
     0
 }
 
+/// Per-frame system that updates all entities with an `AnimatorComponent`
+/// and writes the resulting `Transform` back to the ECS world.
+///
+/// `dt` is the simulation delta in seconds. For deterministic rollback,
+/// use a fixed `dt` (e.g., `FIXED_DT`). Returns the number of entities
+/// updated.
+///
+/// Entities with an `AnimatorComponent` but no `Transform` are skipped
+/// (no error, just no-op).
+///
+/// See `specs/005-animation-system/contracts/animation-system-interface.md`
+/// section 4.1.
+pub fn animation_system(world: &mut World, dt: f32) -> u64 {
+    let ids: Vec<_> = world
+        .query::<AnimatorComponent>()
+        .map(|(id, _)| id)
+        .collect();
+    let mut count = 0u64;
+    for id in ids {
+        // Get the model matrix from the animator first (drops the borrow).
+        let matrix = match world.get_mut::<AnimatorComponent>(id) {
+            Some(animator) => animator.animator.update(dt),
+            None => continue,
+        };
+        // Then write the decomposed transform.
+        if let Some(transform) = world.get_mut::<Transform>(id) {
+            *transform = decompose_matrix(matrix);
+        }
+        count += 1;
+    }
+    count
+}
+
+/// Decompose a TRS model matrix back into `Transform { position, rotation,
+/// scale }`. Inverse of `Transform::to_matrix()`.
+///
+/// Algorithm (column-major, T = translation matrix, R = rotation,
+/// S = scale):
+/// - `position` = matrix.w.xyz() (4th column, first 3 entries)
+/// - `scale` = column-vector magnitudes of the upper-left 3x3
+/// - `rotation` = upper-left 3x3 with scale divided out, then
+///   converted to a quaternion
+fn decompose_matrix(m: cgmath::Matrix4<f32>) -> Transform {
+    use cgmath::{InnerSpace, Matrix3, Vector3};
+
+    let pos = Vector3::new(m.w.x, m.w.y, m.w.z);
+    // Matrix3 doesn't have a direct constructor from Matrix4 in cgmath
+    // 0.18, so build it column-by-column from the upper-left 3x3.
+    let upper = Matrix3::new(
+        m.x.x, m.x.y, m.x.z,
+        m.y.x, m.y.y, m.y.z,
+        m.z.x, m.z.y, m.z.z,
+    );
+
+    let scale = Vector3::new(
+        upper.x.magnitude(),
+        upper.y.magnitude(),
+        upper.z.magnitude(),
+    );
+
+    // Guard against zero scale (would cause NaN).
+    let safe_scale = Vector3::new(scale.x.max(1e-8), scale.y.max(1e-8), scale.z.max(1e-8));
+
+    let rx = Vector3::new(upper.x.x, upper.x.y, upper.x.z) / safe_scale.x;
+    let ry = Vector3::new(upper.y.x, upper.y.y, upper.y.z) / safe_scale.y;
+    let rz = Vector3::new(upper.z.x, upper.z.y, upper.z.z) / safe_scale.z;
+    let rotation_matrix = Matrix3::from_cols(rx, ry, rz);
+    let quat: cgmath::Quaternion<f32> = rotation_matrix.into();
+
+    Transform {
+        position: [pos.x, pos.y, pos.z],
+        rotation: [quat.v.x, quat.v.y, quat.v.z, quat.s],
+        scale: [scale.x, scale.y, scale.z],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cgmath::Rotation3;
     use ecs_core::world::World;
     use rend3::camera::CameraMode;
     use rollback_net::input::{INPUT_RIGHT, INPUT_UP};
@@ -295,5 +374,128 @@ mod tests {
         let queue = world.get::<RenderQueue>(root).unwrap();
         assert_eq!(queue.renderables.len(), 1);
         assert_eq!(queue.renderables[0].base_color, [1.0, 0.0, 0.0, 1.0]);
+    }
+
+    fn spawn_animated_entity(world: &mut World, pos: [f32; 3]) -> ecs_core::EntityId {
+        let id = world.spawn(());
+        world.add_component(id, Transform::new(pos));
+        world.add_component(id, AnimatorComponent::default());
+        id
+    }
+
+    #[test]
+    fn test_animation_system_advances_player_time() {
+        let mut world = World::new();
+        let id = spawn_animated_entity(&mut world, [0.0, 0.0, 0.0]);
+
+        let n = animation_system(&mut world, FIXED_DT);
+        assert_eq!(n, 1, "one entity should be updated");
+
+        let anim = world.get::<AnimatorComponent>(id).unwrap();
+        assert!(
+            anim.animator.player.time > 0.0,
+            "player.time should advance after animation_system"
+        );
+    }
+
+    #[test]
+    fn test_animation_system_with_no_animators_returns_zero() {
+        let mut world = World::new();
+        let _id = world.spawn(());
+        world.add_component(_id, Transform::new([0.0, 0.0, 0.0]));
+        let n = animation_system(&mut world, FIXED_DT);
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn test_animation_system_writes_transform_from_animator() {
+        // The default Animator has an empty Animation, so evaluate
+        // returns identity. The resulting Transform should be the
+        // identity transform.
+        let mut world = World::new();
+        let id = spawn_animated_entity(&mut world, [0.0, 0.0, 0.0]);
+
+        // Force a real animation with a non-identity position.
+        let anim_comp = world.get_mut::<AnimatorComponent>(id).unwrap();
+        anim_comp.animator.current = {
+            let mut a = animation::Animation::new(1.0);
+            a.add_position_key(0.0, cgmath::Vector3::new(3.0, 4.0, 5.0));
+            a.add_position_key(1.0, cgmath::Vector3::new(7.0, 8.0, 9.0));
+            a
+        };
+        anim_comp.animator.player.time = 0.5;
+
+        animation_system(&mut world, 0.0); // dt=0 to avoid advancing time
+
+        let transform = world.get::<Transform>(id).unwrap();
+        // At time=0.5, position should be midpoint of (3,4,5) and (7,8,9)
+        // = (5, 6, 7). Default rotation is identity, default scale is
+        // (1, 1, 1).
+        assert!(
+            (transform.position[0] - 5.0).abs() < 1e-4,
+            "x = {}",
+            transform.position[0]
+        );
+        assert!(
+            (transform.position[1] - 6.0).abs() < 1e-4,
+            "y = {}",
+            transform.position[1]
+        );
+        assert!(
+            (transform.position[2] - 7.0).abs() < 1e-4,
+            "z = {}",
+            transform.position[2]
+        );
+        // Scale: empty scale track, default (1, 1, 1).
+        assert!((transform.scale[0] - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_decompose_matrix_round_trip_with_transform() {
+        // For a TRS matrix built from a Transform, decompose should
+        // recover the same Transform (modulo quaternion sign
+        // ambiguity).
+        let original = Transform {
+            position: [1.0, 2.0, 3.0],
+            rotation: {
+                // 90 deg about z
+                let q = cgmath::Quaternion::from_angle_z(cgmath::Deg(90.0));
+                [q.v.x, q.v.y, q.v.z, q.s]
+            },
+            scale: [2.0, 0.5, 1.5],
+        };
+        let m: cgmath::Matrix4<f32> = original.to_matrix().into();
+        let decomposed = decompose_matrix(m);
+
+        // Position should match exactly.
+        for i in 0..3 {
+            assert!(
+                (decomposed.position[i] - original.position[i]).abs() < 1e-4,
+                "position[{}] = {} expected {}",
+                i, decomposed.position[i], original.position[i]
+            );
+        }
+        // Scale should match exactly.
+        for i in 0..3 {
+            assert!(
+                (decomposed.scale[i] - original.scale[i]).abs() < 1e-4,
+                "scale[{}] = {} expected {}",
+                i, decomposed.scale[i], original.scale[i]
+            );
+        }
+        // Rotation: compare via the resulting matrix.
+        let original_mat: cgmath::Matrix4<f32> = original.to_matrix().into();
+        let decomposed_mat: cgmath::Matrix4<f32> = decomposed.to_matrix().into();
+        for col in 0..4 {
+            for row in 0..4 {
+                let a = original_mat[col][row];
+                let b = decomposed_mat[col][row];
+                assert!(
+                    (a - b).abs() < 1e-3,
+                    "matrix[{}][{}] = {} expected {}",
+                    col, row, b, a
+                );
+            }
+        }
     }
 }
