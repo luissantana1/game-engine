@@ -49,6 +49,10 @@ const VALIDATION_LAYER: vk::ExtensionName =
 const DEVICE_EXTENSIONS: &[vk::ExtensionName] = &[vk::KHR_SWAPCHAIN_EXTENSION.name];
 const MAX_FRAMES_IN_FLIGHT: usize = 2;
 
+// When false, disables MSAA (workaround for Intel Iris Xe driver crash 0xC000041D).
+// Set to true to re-enable on GPUs with working MSAA support.
+const MSAA_ENABLED: bool = false;
+
 const MAX_LIGHTS: usize = 8;
 const SHADOW_MAP_SIZE: u32 = 1024;
 
@@ -448,7 +452,9 @@ impl Renderer {
             }
             self.images_in_flight[image_index] = in_flight_fence;
 
-            if let Err(e) = device.reset_command_pool(self.command_pool, vk::CommandPoolResetFlags::empty()) {
+            if let Err(e) =
+                device.reset_command_pool(self.command_pool, vk::CommandPoolResetFlags::empty())
+            {
                 eprintln!("WARN: reset_command_pool failed: {e}");
                 return FrameResult {
                     gpu_time_us: 0,
@@ -811,7 +817,8 @@ impl Renderer {
                 .command_buffers(&cmd_bufs)
                 .signal_semaphores(signal_semaphores);
 
-            if let Err(e) = device.queue_submit(self.graphics_queue, &[submit_info], in_flight_fence)
+            if let Err(e) =
+                device.queue_submit(self.graphics_queue, &[submit_info], in_flight_fence)
             {
                 eprintln!("WARN: queue_submit failed: {e}");
                 return FrameResult {
@@ -829,7 +836,9 @@ impl Renderer {
                 .image_indices(&image_indices);
 
             match device.queue_present_khr(self.present_queue, &present_info) {
-                Ok(vk::SuccessCode::SUBOPTIMAL_KHR) | Err(vk::ErrorCode::OUT_OF_DATE_KHR) | Err(vk::ErrorCode::DEVICE_LOST) => {
+                Ok(vk::SuccessCode::SUBOPTIMAL_KHR)
+                | Err(vk::ErrorCode::OUT_OF_DATE_KHR)
+                | Err(vk::ErrorCode::DEVICE_LOST) => {
                     self.recreate_swapchain(window).ok();
                 }
                 Err(e) => {
@@ -1097,7 +1106,11 @@ impl Renderer {
                     .is_empty()
             {
                 self.physical_device = device;
-                self.msaa_samples = Self::get_max_msaa_samples(instance, device);
+                self.msaa_samples = if MSAA_ENABLED {
+                    Self::get_max_msaa_samples(instance, device)
+                } else {
+                    vk::SampleCountFlags::_1
+                };
                 return Ok(());
             }
         }
@@ -1194,8 +1207,7 @@ impl Renderer {
             .iter()
             .map(|n| n.as_ptr())
             .collect::<Vec<_>>();
-        let features = vk::PhysicalDeviceFeatures::builder()
-            .sampler_anisotropy(true);
+        let features = vk::PhysicalDeviceFeatures::builder().sampler_anisotropy(true);
 
         let info = vk::DeviceCreateInfo::builder()
             .queue_create_infos(&queue_infos)
@@ -1325,12 +1337,18 @@ impl Renderer {
         self.depth_image = vk::Image::null();
         device.free_memory(self.depth_image_memory, None);
         self.depth_image_memory = vk::DeviceMemory::null();
-        device.destroy_image_view(self.msaa_color_image_view, None);
-        self.msaa_color_image_view = vk::ImageView::null();
-        device.destroy_image(self.msaa_color_image, None);
-        self.msaa_color_image = vk::Image::null();
-        device.free_memory(self.msaa_color_memory, None);
-        self.msaa_color_memory = vk::DeviceMemory::null();
+        if self.msaa_color_image_view != vk::ImageView::null() {
+            device.destroy_image_view(self.msaa_color_image_view, None);
+            self.msaa_color_image_view = vk::ImageView::null();
+        }
+        if self.msaa_color_image != vk::Image::null() {
+            device.destroy_image(self.msaa_color_image, None);
+            self.msaa_color_image = vk::Image::null();
+        }
+        if self.msaa_color_memory != vk::DeviceMemory::null() {
+            device.free_memory(self.msaa_color_memory, None);
+            self.msaa_color_memory = vk::DeviceMemory::null();
+        }
         for &fb in &self.framebuffers {
             device.destroy_framebuffer(fb, None);
         }
@@ -1348,82 +1366,145 @@ impl Renderer {
         let device = self.device.as_ref().unwrap();
         self.depth_format = Self::get_depth_format(instance, self.physical_device);
 
-        let color_att = vk::AttachmentDescription::builder()
-            .format(self.swapchain_format)
-            .samples(self.msaa_samples)
-            .load_op(vk::AttachmentLoadOp::CLEAR)
-            .store_op(vk::AttachmentStoreOp::STORE)
-            .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
-            .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
-            .initial_layout(vk::ImageLayout::UNDEFINED)
-            .final_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+        if MSAA_ENABLED {
+            let color_att = vk::AttachmentDescription::builder()
+                .format(self.swapchain_format)
+                .samples(self.msaa_samples)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::STORE)
+                .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+                .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .initial_layout(vk::ImageLayout::UNDEFINED)
+                .final_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
 
-        let depth_att = vk::AttachmentDescription::builder()
-            .format(self.depth_format)
-            .samples(self.msaa_samples)
-            .load_op(vk::AttachmentLoadOp::CLEAR)
-            .store_op(vk::AttachmentStoreOp::DONT_CARE)
-            .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
-            .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
-            .initial_layout(vk::ImageLayout::UNDEFINED)
-            .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+            let depth_att = vk::AttachmentDescription::builder()
+                .format(self.depth_format)
+                .samples(self.msaa_samples)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+                .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .initial_layout(vk::ImageLayout::UNDEFINED)
+                .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
 
-        let color_resolve_att = vk::AttachmentDescription::builder()
-            .format(self.swapchain_format)
-            .samples(vk::SampleCountFlags::_1)
-            .load_op(vk::AttachmentLoadOp::DONT_CARE)
-            .store_op(vk::AttachmentStoreOp::STORE)
-            .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
-            .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
-            .initial_layout(vk::ImageLayout::UNDEFINED)
-            .final_layout(vk::ImageLayout::PRESENT_SRC_KHR);
+            let color_resolve_att = vk::AttachmentDescription::builder()
+                .format(self.swapchain_format)
+                .samples(vk::SampleCountFlags::_1)
+                .load_op(vk::AttachmentLoadOp::DONT_CARE)
+                .store_op(vk::AttachmentStoreOp::STORE)
+                .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+                .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .initial_layout(vk::ImageLayout::UNDEFINED)
+                .final_layout(vk::ImageLayout::PRESENT_SRC_KHR);
 
-        let color_ref = vk::AttachmentReference::builder()
-            .attachment(0)
-            .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+            let color_ref = vk::AttachmentReference::builder()
+                .attachment(0)
+                .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
 
-        let depth_ref = vk::AttachmentReference::builder()
-            .attachment(1)
-            .layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+            let depth_ref = vk::AttachmentReference::builder()
+                .attachment(1)
+                .layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
 
-        let color_resolve_ref = vk::AttachmentReference::builder()
-            .attachment(2)
-            .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+            let color_resolve_ref = vk::AttachmentReference::builder()
+                .attachment(2)
+                .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
 
-        let attachments = &[color_att, depth_att, color_resolve_att];
-        let color_refs = &[color_ref];
-        let resolve_refs = &[color_resolve_ref];
-        let subpass = vk::SubpassDescription::builder()
-            .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
-            .color_attachments(color_refs)
-            .resolve_attachments(resolve_refs)
-            .depth_stencil_attachment(&depth_ref);
+            let attachments = &[color_att, depth_att, color_resolve_att];
+            let color_refs = &[color_ref];
+            let resolve_refs = &[color_resolve_ref];
+            let subpass = vk::SubpassDescription::builder()
+                .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
+                .color_attachments(color_refs)
+                .resolve_attachments(resolve_refs)
+                .depth_stencil_attachment(&depth_ref);
 
-        let dep = vk::SubpassDependency::builder()
-            .src_subpass(vk::SUBPASS_EXTERNAL)
-            .dst_subpass(0)
-            .src_stage_mask(
-                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
-                    | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS,
-            )
-            .src_access_mask(vk::AccessFlags::empty())
-            .dst_stage_mask(
-                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
-                    | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS,
-            )
-            .dst_access_mask(
-                vk::AccessFlags::COLOR_ATTACHMENT_WRITE
-                    | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
-            );
+            let dep = vk::SubpassDependency::builder()
+                .src_subpass(vk::SUBPASS_EXTERNAL)
+                .dst_subpass(0)
+                .src_stage_mask(
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                        | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS,
+                )
+                .src_access_mask(vk::AccessFlags::empty())
+                .dst_stage_mask(
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                        | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS,
+                )
+                .dst_access_mask(
+                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                        | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                );
 
-        let subpasses = &[subpass];
-        let dependencies = &[dep];
-        let info = vk::RenderPassCreateInfo::builder()
-            .attachments(attachments)
-            .subpasses(subpasses)
-            .dependencies(dependencies);
+            let subpasses = &[subpass];
+            let dependencies = &[dep];
+            let info = vk::RenderPassCreateInfo::builder()
+                .attachments(attachments)
+                .subpasses(subpasses)
+                .dependencies(dependencies);
 
-        self.render_pass = device.create_render_pass(&info, None).unwrap();
+            self.render_pass = device.create_render_pass(&info, None).unwrap();
+        } else {
+            let color_att = vk::AttachmentDescription::builder()
+                .format(self.swapchain_format)
+                .samples(vk::SampleCountFlags::_1)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::STORE)
+                .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+                .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .initial_layout(vk::ImageLayout::UNDEFINED)
+                .final_layout(vk::ImageLayout::PRESENT_SRC_KHR);
+
+            let depth_att = vk::AttachmentDescription::builder()
+                .format(self.depth_format)
+                .samples(vk::SampleCountFlags::_1)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+                .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .initial_layout(vk::ImageLayout::UNDEFINED)
+                .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+            let color_ref = vk::AttachmentReference::builder()
+                .attachment(0)
+                .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+
+            let depth_ref = vk::AttachmentReference::builder()
+                .attachment(1)
+                .layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+            let attachments = &[color_att, depth_att];
+            let color_refs = &[color_ref];
+            let subpass = vk::SubpassDescription::builder()
+                .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
+                .color_attachments(color_refs)
+                .depth_stencil_attachment(&depth_ref);
+
+            let dep = vk::SubpassDependency::builder()
+                .src_subpass(vk::SUBPASS_EXTERNAL)
+                .dst_subpass(0)
+                .src_stage_mask(
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                        | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS,
+                )
+                .src_access_mask(vk::AccessFlags::empty())
+                .dst_stage_mask(
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                        | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS,
+                )
+                .dst_access_mask(
+                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                        | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                );
+
+            let subpasses = &[subpass];
+            let dependencies = &[dep];
+            let info = vk::RenderPassCreateInfo::builder()
+                .attachments(attachments)
+                .subpasses(subpasses)
+                .dependencies(dependencies);
+
+            self.render_pass = device.create_render_pass(&info, None).unwrap();
+        }
         Ok(())
     }
 
@@ -1730,10 +1811,15 @@ impl Renderer {
             .front_face(vk::FrontFace::CLOCKWISE)
             .depth_bias_enable(false);
 
+        let msaa_raster_samples = if MSAA_ENABLED {
+            self.msaa_samples
+        } else {
+            vk::SampleCountFlags::_1
+        };
         let multisample = vk::PipelineMultisampleStateCreateInfo::builder()
             .sample_shading_enable(false)
             .min_sample_shading(0.0)
-            .rasterization_samples(self.msaa_samples);
+            .rasterization_samples(msaa_raster_samples);
 
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::builder()
             .depth_test_enable(true)
@@ -1970,7 +2056,11 @@ impl Renderer {
             vk::ImageTiling::OPTIMAL,
             vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            self.msaa_samples,
+            if MSAA_ENABLED {
+                self.msaa_samples
+            } else {
+                vk::SampleCountFlags::_1
+            },
         );
         self.depth_image = image;
         self.depth_image_memory = mem;
@@ -1994,6 +2084,9 @@ impl Renderer {
     }
 
     unsafe fn create_msaa_color_objects(&mut self, instance: &Instance) -> Result<(), RenderError> {
+        if !MSAA_ENABLED {
+            return Ok(());
+        }
         let device = self.device.as_ref().unwrap();
         let (image, mem) = Self::create_image(
             device,
@@ -2409,7 +2502,11 @@ impl Renderer {
             .swapchain_image_views
             .iter()
             .map(|i| {
-                let atts = &[self.msaa_color_image_view, self.depth_image_view, *i];
+                let atts: &[vk::ImageView] = if MSAA_ENABLED {
+                    &[self.msaa_color_image_view, self.depth_image_view, *i]
+                } else {
+                    &[*i, self.depth_image_view]
+                };
                 let info = vk::FramebufferCreateInfo::builder()
                     .render_pass(self.render_pass)
                     .attachments(atts)
@@ -3003,12 +3100,18 @@ impl Renderer {
         device.free_memory(self.depth_image_memory, None);
         self.depth_image_memory = vk::DeviceMemory::null();
 
-        device.destroy_image_view(self.msaa_color_image_view, None);
-        self.msaa_color_image_view = vk::ImageView::null();
-        device.destroy_image(self.msaa_color_image, None);
-        self.msaa_color_image = vk::Image::null();
-        device.free_memory(self.msaa_color_memory, None);
-        self.msaa_color_memory = vk::DeviceMemory::null();
+        if self.msaa_color_image_view != vk::ImageView::null() {
+            device.destroy_image_view(self.msaa_color_image_view, None);
+            self.msaa_color_image_view = vk::ImageView::null();
+        }
+        if self.msaa_color_image != vk::Image::null() {
+            device.destroy_image(self.msaa_color_image, None);
+            self.msaa_color_image = vk::Image::null();
+        }
+        if self.msaa_color_memory != vk::DeviceMemory::null() {
+            device.free_memory(self.msaa_color_memory, None);
+            self.msaa_color_memory = vk::DeviceMemory::null();
+        }
 
         for i in 0..MAX_FRAMES_IN_FLIGHT {
             device.destroy_fence(self.in_flight_fences[i], None);
