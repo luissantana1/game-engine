@@ -612,6 +612,17 @@ impl ApplicationHandler for App {
                     }
                 }
 
+                // Read the device_alive flag BEFORE taking the
+                // mutable borrow below, so the imgui closure can
+                // use the cached bool without trying to re-borrow
+                // the RefCell (which would panic with "RefCell
+                // already mutably borrowed").
+                let device_alive = self
+                    .renderer
+                    .as_ref()
+                    .map(|r| r.borrow().is_device_alive())
+                    .unwrap_or(true);
+
                 if let Some(ref renderer) = self.renderer {
                     let mut r = renderer.borrow_mut();
 
@@ -641,9 +652,10 @@ impl ApplicationHandler for App {
                                     .build();
                                 ui.separator();
                                 // Step 4: surface DEVICE_LOST to the user.
-                                if let Some(renderer) = &self.renderer
-                                    && !renderer.borrow().is_device_alive()
-                                {
+                                // Uses `device_alive` cached above
+                                // (before the mutable borrow) to avoid
+                                // RefCell double-borrow.
+                                if !device_alive {
                                     ui.text_colored([1.0, 0.3, 0.3, 1.0], "DEVICE LOST");
                                     ui.text("Rendering stopped.");
                                     ui.text("Please restart the engine.");
