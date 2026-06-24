@@ -68,6 +68,18 @@ struct App {
     last_gpu_time_supported: bool,
     accumulator: f32,
     last_swapchain_size: Option<(u32, u32)>,
+    /// Set by `WindowEvent::Resized`; processed at the start of
+    /// `RedrawRequested` so we don't do heavy Vulkan work inside
+    /// the event handler (which races with the frame loop and can
+    /// cause `device_wait_idle` to fail on Intel GPUs).
+    pending_resize: bool,
+    /// Tracks whether `gui.new_frame()` was called without a matching
+    /// `gui.end_frame()`. If true at the start of a frame, the
+    /// previous frame's end_frame was skipped (e.g., because
+    /// `render_frame` returned early on a Vulkan error). We close
+    /// the stale frame to keep ImGui state consistent and avoid
+    /// the `g.FrameCountEnded != g.FrameCount` assertion abort.
+    gui_frame_active: bool,
 }
 
 impl App {
@@ -90,6 +102,8 @@ impl App {
             synctest_events: Vec::new(),
             fps_counter: FpsCounter::new(1.0, 128),
             last_frame_instant: None,
+            pending_resize: true, // initial creation needs resize
+            gui_frame_active: false,
             last_gpu_time_ms: 0.0,
             last_gpu_time_supported: false,
             accumulator: 0.0,
@@ -455,17 +469,50 @@ impl ApplicationHandler for App {
                 event_loop.exit();
             }
             WindowEvent::Resized(_) => {
-                if let Some(ref renderer) = self.renderer
-                    && let Some(window) = &self.window
-                {
+                // Defer the heavy Vulkan work to the frame loop.
+                // Calling recreate_swapchain directly here can race
+                // with the GPU and trigger `device_wait_idle` failures
+                // on Intel GPUs (the swapchain error was preceded by
+                // `device_wait_idle failed: device lost`). The
+                // frame loop processes this flag at the start of
+                // `RedrawRequested`, where the GPU is idle.
+                if let Some(window) = &self.window {
                     let new_size = (window.inner_size().width, window.inner_size().height);
                     if self.last_swapchain_size != Some(new_size) {
                         self.last_swapchain_size = Some(new_size);
-                        renderer.borrow_mut().recreate_swapchain(window).ok();
+                        self.pending_resize = true;
                     }
                 }
             }
             WindowEvent::RedrawRequested => {
+                // Process deferred resize from the WindowEvent::Resized
+                // handler. Doing it here (rather than in the event
+                // handler) avoids a race with the frame loop on
+                // Intel GPUs that was causing `device_wait_idle` to
+                // fail with DEVICE_LOST.
+                if self.pending_resize
+                    && let (Some(renderer), Some(window)) = (&self.renderer, &self.window)
+                {
+                    self.pending_resize = false;
+                    if let Err(e) = renderer.borrow_mut().recreate_swapchain(window) {
+                        eprintln!("WARN: deferred recreate_swapchain failed: {e}");
+                    }
+                }
+
+                // If the previous frame didn't end_frame() cleanly
+                // (because render_frame returned early on a Vulkan
+                // error), close it now to keep ImGui state consistent.
+                // Without this, the next new_frame() triggers the
+                // `g.FrameCountEnded != g.FrameCount` assertion that
+                // calls C `assert()` and aborts the process.
+                if self.gui_frame_active
+                    && let Some(ref mut gui) = self.gui
+                {
+                    eprintln!("WARN: ImGui frame wasn't ended cleanly, ending it now");
+                    gui.end_frame();
+                    self.gui_frame_active = false;
+                }
+
                 let now = Instant::now();
                 let delta_ms = self
                     .last_frame_instant
@@ -571,6 +618,13 @@ impl ApplicationHandler for App {
                     if let Some(ref mut gui) = self.gui
                         && let Some(window) = &self.window
                     {
+                        // new_frame must always be paired with
+                        // end_frame (called below, after render_frame).
+                        // The imgui C library uses C `assert()` on
+                        // g.FrameCountEnded != g.FrameCount in its
+                        // NewFrame, so skipping end_frame aborts
+                        // the process.
+                        self.gui_frame_active = true;
                         let ui = gui.new_frame(window);
                         ui.window("Debug Info")
                             .size([320.0, 260.0], imgui::Condition::FirstUseEver)
@@ -653,6 +707,21 @@ impl ApplicationHandler for App {
                         self.last_gpu_time_supported = r.gpu_timestamps_supported();
                         self.last_gpu_time_ms = frame_result.gpu_time_us as f32 / 1000.0;
                     }
+                }
+
+                // Always end the ImGui frame, even if render_frame
+                // returned early due to a Vulkan error. This is the
+                // critical fix for the max-screen crash: the previous
+                // code only called end_frame on the !MSAA success
+                // path inside render_frame, leaving ImGui state
+                // inconsistent on error and tripping the
+                // "g.FrameCountEnded != g.FrameCount" assertion on the
+                // next new_frame (which calls C assert() and aborts).
+                if self.gui_frame_active
+                    && let Some(ref mut gui) = self.gui
+                {
+                    gui.end_frame();
+                    self.gui_frame_active = false;
                 }
                 if let Some(window) = &self.window {
                     window.request_redraw();

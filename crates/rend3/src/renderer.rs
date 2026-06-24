@@ -778,21 +778,24 @@ impl Renderer {
 
             device.cmd_end_render_pass(command_buffer);
 
-            if let Some(gui) = gui {
-                if MSAA_ENABLED {
-                    gui.record_render(
-                        &device,
-                        self.instance.as_ref().unwrap(),
-                        self.physical_device,
-                        command_buffer,
-                        image_index,
-                        self.swapchain_extent.width,
-                        self.swapchain_extent.height,
-                    );
-                } else {
-                    gui.end_frame();
-                }
+            if let Some(gui) = gui
+                && MSAA_ENABLED
+            {
+                gui.record_render(
+                    &device,
+                    self.instance.as_ref().unwrap(),
+                    self.physical_device,
+                    command_buffer,
+                    image_index,
+                    self.swapchain_extent.width,
+                    self.swapchain_extent.height,
+                );
             }
+            // Note: gui.end_frame() is NOT called here. The caller
+            // is responsible for calling it after render_frame
+            // returns (success or error), so the next new_frame()
+            // doesn't trip the "Forgot to call EndFrame()"
+            // assertion.
 
             if !MSAA_ENABLED {
                 let present_barrier = vk::ImageMemoryBarrier::builder()
