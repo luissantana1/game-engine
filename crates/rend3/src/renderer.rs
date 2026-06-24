@@ -21,7 +21,7 @@ use crate::camera::CameraParams;
 use crate::error::RenderError;
 use crate::gui::ImGuiOverlay;
 use crate::light::Light;
-use crate::mesh::{MAX_LIGHTS_PER_TILE, MeshData, MeshHandle, TILE_SIZE, TextureHandle, Vertex};
+use crate::mesh::{MAX_BONES, MAX_LIGHTS_PER_TILE, MeshData, MeshHandle, TILE_SIZE, TextureHandle, Vertex};
 
 struct MeshGpuData {
     vertex_buffer: vk::Buffer,
@@ -221,6 +221,17 @@ pub struct Renderer {
     /// calling `vkDeviceWaitIdle` and (on success)
     /// `recreate_swapchain`.
     device_lost_retry_frames: u32,
+    /// Phase 5 (skeletal): bone matrix SSBO + descriptor set.
+    /// One global SSBO that the `BoneMatrices` system updates
+    /// per frame. All renderables read from the same buffer.
+    bone_descriptor_set_layout: vk::DescriptorSetLayout,
+    bone_descriptor_set: vk::DescriptorSet,
+    bone_ssbo: vk::Buffer,
+    bone_ssbo_memory: vk::DeviceMemory,
+    /// Host-visible mapped pointer to the SSBO data.
+    bone_ssbo_mapped: *mut u8,
+    /// Current number of bones in the SSBO (up to MAX_BONES).
+    bone_count: u32,
 }
 
 /// How many frames to wait between device-recovery attempts after a
@@ -250,6 +261,12 @@ impl Renderer {
             device: None,
             is_device_alive: true,
             device_lost_retry_frames: 0,
+            bone_descriptor_set_layout: vk::DescriptorSetLayout::null(),
+            bone_descriptor_set: vk::DescriptorSet::null(),
+            bone_ssbo: vk::Buffer::null(),
+            bone_ssbo_memory: vk::DeviceMemory::null(),
+            bone_ssbo_mapped: std::ptr::null_mut(),
+            bone_count: 0,
             surface,
             physical_device: vk::PhysicalDevice::null(),
             graphics_queue: vk::Queue::null(),
@@ -354,7 +371,8 @@ impl Renderer {
         self.create_command_pools(&instance)?;
         self.create_sync_objects()?;
         self.create_timestamp_pool(&instance)?;
-
+        // Phase 5 (skeletal): bone matrix SSBO + descriptor set
+        self.create_bone_resources(&instance)?;
         self.instance = Some(instance);
         Ok(())
     }
@@ -774,6 +792,11 @@ impl Renderer {
                 &[self.descriptor_set],
                 &[],
             );
+
+            // Phase 5 (skeletal): bind the bone SSBO descriptor
+            // set (set 1, binding 4). The shader reads from
+            // `bone_matrices[]` indexed by the vertex's `bone_ids`.
+            self.bind_bone_descriptor(command_buffer);
 
             let mut total_triangles = 0u32;
             let mut draw_calls = 0u32;
@@ -1711,12 +1734,30 @@ impl Renderer {
         let info = vk::DescriptorSetLayoutCreateInfo::builder().bindings(bindings);
         self.descriptor_set_layout = device.create_descriptor_set_layout(&info, None).unwrap();
 
+        // Phase 5 (skeletal): second descriptor set layout for the
+        // bone matrix SSBO. Matches the shader's
+        // `layout(set = 1, binding = 4) readonly buffer Bones { ... }`.
+        let bone_binding = vk::DescriptorSetLayoutBinding::builder()
+            .binding(4)
+            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+            .descriptor_count(1)
+            .stage_flags(vk::ShaderStageFlags::VERTEX);
+        let bone_bindings = &[bone_binding];
+        let bone_info = vk::DescriptorSetLayoutCreateInfo::builder().bindings(bone_bindings);
+        self.bone_descriptor_set_layout = device
+            .create_descriptor_set_layout(&bone_info, None)
+            .map_err(|e| {
+                RenderError::InitFailed(format!("create_descriptor_set_layout(bone): {e}"))
+            })?;
+
         let push_range = vk::PushConstantRange::builder()
             .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
             .offset(0)
             .size(size_of::<PushConstants>() as u32);
         let push_ranges = &[push_range];
-        let set_layouts = [self.descriptor_set_layout];
+        // Phase 5: pipeline layout now uses 2 descriptor sets:
+        // set 0 = UBO + textures, set 1 = bone SSBO
+        let set_layouts = [self.descriptor_set_layout, self.bone_descriptor_set_layout];
         let layout_info = vk::PipelineLayoutCreateInfo::builder()
             .set_layouts(&set_layouts)
             .push_constant_ranges(push_ranges);
@@ -1738,6 +1779,113 @@ impl Renderer {
                 RenderError::InitFailed("Failed to create shadow pipeline layout".into())
             })?;
         Ok(())
+    }
+
+    /// Phase 5 (skeletal): create the bone matrix SSBO and its
+    /// descriptor set. The SSBO is host-visible + device-local
+    /// (HOST_VISIBLE | HOST_COHERENT) so the CPU can write to it
+    /// every frame.
+    ///
+    /// Capacity is fixed at `MAX_BONES * size_of::<Matrix4>()`. The
+    /// shader uses `weights` to do conditional access; a vertex with
+    /// weights = 0 just uses identity.
+    unsafe fn create_bone_resources(&mut self, instance: &Instance) -> Result<(), RenderError> {
+        let device = self.device.as_ref().unwrap();
+        let size = (MAX_BONES as u64) * 64; // 64 bytes per mat4
+
+        let (buf, mem) = Self::create_buffer(
+            device,
+            instance,
+            self.physical_device,
+            size,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        );
+
+        let mapped = device
+            .map_memory(mem, 0, size, vk::MemoryMapFlags::empty())
+            .map_err(|e| RenderError::InitFailed(format!("map_memory(bone ssbo): {e}")))?
+            .cast();
+
+        self.bone_ssbo = buf;
+        self.bone_ssbo_memory = mem;
+        self.bone_ssbo_mapped = mapped;
+        self.bone_count = 0;
+
+        // Allocate the bone descriptor set (set 1) and bind the SSBO.
+        let layouts = [self.bone_descriptor_set_layout];
+        let alloc_info = vk::DescriptorSetAllocateInfo::builder()
+            .descriptor_pool(self.descriptor_pool)
+            .set_layouts(&layouts);
+        let sets = device
+            .allocate_descriptor_sets(&alloc_info)
+            .map_err(|e| RenderError::InitFailed(format!("allocate_descriptor_sets(bone): {e}")))?;
+        self.bone_descriptor_set = sets[0];
+
+        // Initialize the SSBO to identity matrices so a non-skeletal
+        // mesh (or one with weights = 0) renders correctly.
+        unsafe {
+            let dst = std::slice::from_raw_parts_mut(mapped as *mut cgmath::Matrix4<f32>, MAX_BONES as usize);
+            for m in dst.iter_mut() {
+                *m = cgmath::Matrix4::identity();
+            }
+        }
+
+        // Write the descriptor set: bind the SSBO to binding 4.
+        let buffer_info = vk::DescriptorBufferInfo::builder()
+            .buffer(self.bone_ssbo)
+            .offset(0)
+            .range(size);
+        let buffer_infos = [buffer_info];
+        let write = vk::WriteDescriptorSet::builder()
+            .dst_set(self.bone_descriptor_set)
+            .dst_binding(4)
+            .dst_array_element(0)
+            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+            .buffer_info(&buffer_infos);
+        device.update_descriptor_sets(&[write], &[] as &[vk::CopyDescriptorSet]);
+
+        Ok(())
+    }
+
+    /// Phase 5 (skeletal): write `matrices` to the bone SSBO.
+    /// `matrices.len()` must be `<= MAX_BONES`. Excess matrices are
+    /// silently dropped.
+    pub fn update_bone_ssbo(&mut self, matrices: &[cgmath::Matrix4<f32>]) {
+        if self.bone_ssbo_mapped.is_null() {
+            return;
+        }
+        let count = matrices.len().min(MAX_BONES as usize);
+        if count == 0 {
+            return;
+        }
+        unsafe {
+            let dst = std::slice::from_raw_parts_mut(
+                self.bone_ssbo_mapped as *mut cgmath::Matrix4<f32>,
+                MAX_BONES as usize,
+            );
+            dst[..count].copy_from_slice(&matrices[..count]);
+        }
+        self.bone_count = count as u32;
+    }
+
+    /// Phase 5 (skeletal): bind the bone descriptor set (set 1)
+    /// to the command buffer. Call this once per frame after
+    /// `bind_descriptor_sets` for set 0.
+    pub unsafe fn bind_bone_descriptor(&self, command_buffer: vk::CommandBuffer) {
+        if self.bone_descriptor_set == vk::DescriptorSet::null() {
+            return;
+        }
+        let device = self.device.as_ref().unwrap();
+        let sets = [self.bone_descriptor_set];
+        device.cmd_bind_descriptor_sets(
+            command_buffer,
+            vk::PipelineBindPoint::GRAPHICS,
+            self.pipeline_layout,
+            1, // firstSet = 1 (set 0 is the UBO+textures)
+            &sets,
+            &[],
+        );
     }
 
     unsafe fn create_compute_pipeline(&mut self) -> Result<(), RenderError> {
@@ -2648,7 +2796,7 @@ impl Renderer {
         ];
         let info = vk::DescriptorPoolCreateInfo::builder()
             .pool_sizes(pool_sizes)
-            .max_sets(1);
+            .max_sets(2); // set 0 (UBO + textures) + set 1 (bone SSBO)
         self.descriptor_pool = device.create_descriptor_pool(&info, None).unwrap();
         Ok(())
     }
