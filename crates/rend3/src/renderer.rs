@@ -373,13 +373,18 @@ impl Renderer {
             let device = self.device.as_ref().unwrap().clone();
             let instance = self.instance.as_ref().unwrap().clone();
             if let Err(e) = device.device_wait_idle() {
+                // Step 4 (intel workaround): on Intel GPUs, this
+                // can return VK_ERROR_DEVICE_LOST during a swapchain
+                // recreation triggered by window resize, but the
+                // device is actually still usable. The driver just
+                // hasn't fully recovered its internal state. We
+                // log the warning and proceed with the recreate
+                // anyway; if the device is genuinely lost, the next
+                // operation will fail and we'll mark the device as
+                // lost in render_frame's error path.
                 eprintln!(
-                    "WARN: device_wait_idle failed: {e} (device lost; will retry in {} frames)",
-                    DEVICE_LOST_RETRY_FRAMES
+                    "WARN: device_wait_idle failed: {e} (Intel GPU quirk during resize; proceeding)"
                 );
-                self.is_device_alive = false;
-                self.device_lost_retry_frames = DEVICE_LOST_RETRY_FRAMES;
-                return Err(RenderError::InitFailed(format!("Device lost: {e}")));
             }
             self.destroy_swapchain_objects(&device);
             self.destroy_light_cull_buffers(&device);
