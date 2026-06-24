@@ -306,12 +306,15 @@ mod tests {
         let manifest = mod_loader::manifest::ModManifest {
             name: "override".to_string(),
             version: "1.0".to_string(),
+            id: String::new(),
             author: None,
             description: None,
             priority: 100,
+            enabled: true,
+            min_engine_version: None,
             assets: vec!["models/hero.glb".to_string()],
             dependencies: vec![],
-            enabled: true,
+            conflicts: vec![],
             config: std::collections::HashMap::new(),
         };
         let overlay = mod_loader::overlay::AssetOverlay::build(&[manifest], dir.path(), None);
@@ -335,12 +338,15 @@ mod tests {
         let manifest = mod_loader::manifest::ModManifest {
             name: "texture-mod".to_string(),
             version: "1.0".to_string(),
+            id: String::new(),
             author: None,
             description: None,
             priority: 50,
+            enabled: true,
+            min_engine_version: None,
             assets: vec!["textures/icon.png".to_string()],
             dependencies: vec![],
-            enabled: true,
+            conflicts: vec![],
             config: std::collections::HashMap::new(),
         };
         let overlay = mod_loader::overlay::AssetOverlay::build(&[manifest], dir.path(), None);

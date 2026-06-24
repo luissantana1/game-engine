@@ -176,12 +176,15 @@ mod tests {
         ModManifest {
             name: name.to_string(),
             version: "1.0".to_string(),
+            id: String::new(),
             author: None,
             description: None,
             priority: 0,
             enabled: true,
+            min_engine_version: None,
             assets: vec![],
             dependencies: deps.iter().map(|s| s.to_string()).collect(),
+            conflicts: vec![],
             config: HashMap::new(),
         }
     }

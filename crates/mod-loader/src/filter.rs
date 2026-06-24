@@ -71,12 +71,15 @@ mod tests {
         ModManifest {
             name: name.to_string(),
             version: "1.0".to_string(),
+            id: String::new(),
             author: None,
             description: None,
             priority: 0,
             enabled,
+            min_engine_version: None,
             assets: vec![],
             dependencies: vec![],
+            conflicts: vec![],
             config: HashMap::new(),
         }
     }
