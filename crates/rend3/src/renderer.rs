@@ -327,7 +327,7 @@ impl Renderer {
         self.create_scene_uniform_buffer(&instance)?;
         self.create_descriptor_pool()?;
         self.create_descriptor_set()?;
-        self.create_command_buffers()?;
+        self.create_command_pools(&instance)?;
         self.create_sync_objects()?;
         self.create_timestamp_pool(&instance)?;
 
@@ -2055,7 +2055,6 @@ impl Renderer {
         Ok(())
     }
 
-    #[allow(dead_code)]
     unsafe fn create_command_pools(&mut self, instance: &Instance) -> Result<(), RenderError> {
         let device = self.device.as_ref().unwrap();
         let indices =
