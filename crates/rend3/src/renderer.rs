@@ -1985,7 +1985,7 @@ impl Renderer {
             .build()
     }
 
-    unsafe fn vertex_attribute_descriptions() -> [vk::VertexInputAttributeDescription; 3] {
+    unsafe fn vertex_attribute_descriptions() -> [vk::VertexInputAttributeDescription; 5] {
         let pos = vk::VertexInputAttributeDescription::builder()
             .binding(0)
             .location(0)
@@ -2004,7 +2004,22 @@ impl Renderer {
             .format(vk::Format::R32G32_SFLOAT)
             .offset(24)
             .build();
-        [pos, normal, tex]
+        // Phase 5 (skeletal): bone attributes. Matches the new
+        // fields in `Vertex` (bone_ids: [u32; 4] at offset 32,
+        // weights: [f32; 4] at offset 48).
+        let bone_ids = vk::VertexInputAttributeDescription::builder()
+            .binding(0)
+            .location(3)
+            .format(vk::Format::R32G32B32A32_UINT)
+            .offset(32)
+            .build();
+        let weights = vk::VertexInputAttributeDescription::builder()
+            .binding(0)
+            .location(4)
+            .format(vk::Format::R32G32B32A32_SFLOAT)
+            .offset(48)
+            .build();
+        [pos, normal, tex, bone_ids, weights]
     }
 
     unsafe fn create_shadow_pipeline(&mut self) -> Result<(), RenderError> {

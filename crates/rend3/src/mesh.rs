@@ -3,6 +3,9 @@ pub type TextureHandle = u64;
 
 pub const TILE_SIZE: u32 = 16;
 pub const MAX_LIGHTS_PER_TILE: u32 = 256;
+/// Maximum number of bones per skeletal mesh. Matches the
+/// `MAX_BONES` constant in `crates/animation/src/skeletal.rs`.
+pub const MAX_BONES: u32 = 256;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug)]
@@ -10,15 +13,46 @@ pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub tex_coord: [f32; 2],
+    /// Bone indices for skeletal animation (Phase 5).
+    /// Defaults to `[0, 0, 0, 0]` for non-skeletal meshes.
+    /// The skinning shader checks `weights`; if all zero, no
+    /// skinning is applied.
+    pub bone_ids: [u32; 4],
+    /// Bone weights for skeletal animation (Phase 5).
+    /// Defaults to `[0, 0, 0, 0]` for non-skeletal meshes.
+    pub weights: [f32; 4],
 }
 
 impl Vertex {
-    #[allow(clippy::too_many_arguments)]
+    /// Create a vertex without bone attributes (non-skeletal mesh).
+    /// Sets `bone_ids = [0; 4]` and `weights = [0; 4]` so the
+    /// skinning shader skips this vertex.
     pub const fn new(position: [f32; 3], normal: [f32; 3], tex_coord: [f32; 2]) -> Self {
         Self {
             position,
             normal,
             tex_coord,
+            bone_ids: [0, 0, 0, 0],
+            weights: [0.0, 0.0, 0.0, 0.0],
+        }
+    }
+
+    /// Create a vertex with bone attributes (skeletal mesh).
+    /// `weights` should sum to 1.0 for a properly-skinned vertex.
+    #[allow(clippy::too_many_arguments)]
+    pub const fn with_bones(
+        position: [f32; 3],
+        normal: [f32; 3],
+        tex_coord: [f32; 2],
+        bone_ids: [u32; 4],
+        weights: [f32; 4],
+    ) -> Self {
+        Self {
+            position,
+            normal,
+            tex_coord,
+            bone_ids,
+            weights,
         }
     }
 }
