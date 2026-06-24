@@ -2055,6 +2055,23 @@ impl Renderer {
         Ok(())
     }
 
+    #[allow(dead_code)]
+    unsafe fn create_command_pools(&mut self, instance: &Instance) -> Result<(), RenderError> {
+        let device = self.device.as_ref().unwrap();
+        let indices =
+            Self::get_queue_family_indices(instance, self.physical_device, self.surface).unwrap();
+        self.command_pools.clear();
+        self.command_pools.reserve(self.swapchain_images.len());
+        for _ in 0..self.swapchain_images.len() {
+            let info = vk::CommandPoolCreateInfo::builder()
+                .queue_family_index(indices.0)
+                .flags(vk::CommandPoolCreateFlags::TRANSIENT);
+            let pool = device.create_command_pool(&info, None).unwrap();
+            self.command_pools.push(pool);
+        }
+        Ok(())
+    }
+
     unsafe fn create_sync_objects(&mut self) -> Result<(), RenderError> {
         let device = self.device.as_ref().unwrap();
         let sem_info = vk::SemaphoreCreateInfo::builder();
