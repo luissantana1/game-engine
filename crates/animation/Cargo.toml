@@ -1,0 +1,9 @@
+[package]
+name = "animation"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cgmath = { workspace = true }
+thiserror.workspace = true
+tracing.workspace = true

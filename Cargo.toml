@@ -8,6 +8,7 @@ members = [
     "crates/mod-loader",
     "crates/engine-core",
     "crates/server",
+    "crates/animation",
 ]
 
 [workspace.package]
@@ -26,3 +27,4 @@ anyhow = "1"
 raw-window-handle = "0.6"
 tracing-subscriber = "0.3"
 naga = { version = "24", default-features = false, features = ["glsl-in", "wgsl-in", "spv-out"] }
+cgmath = "0.18"
