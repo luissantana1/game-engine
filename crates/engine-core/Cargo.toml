@@ -19,3 +19,6 @@ imgui = { version = "0.12", features = ["docking"] }
 clap = { version = "4", features = ["derive"] }
 futures = { version = "0.3", features = ["thread-pool"] }
 matchbox_socket = { version = "0.14", features = ["ggrs"] }
+
+[dev-dependencies]
+tempfile = "3"
