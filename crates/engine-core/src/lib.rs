@@ -1,6 +1,7 @@
 pub mod args;
 pub mod components;
 pub mod fps;
+pub mod mod_entities;
 pub mod mod_loading;
 pub mod net;
 pub mod systems;
