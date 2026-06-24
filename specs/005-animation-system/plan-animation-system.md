@@ -7,12 +7,23 @@
 
 ## Goal
 
-Implement the 6-phase animation system described in
-`vulkanalia_full_animation_system.md` as a new `crates/animation/`
-crate, integrated with our existing `rend3` renderer and
-`engine-core` ECS. The animation system is a CPU-driven system that
-evaluates animations and writes the resulting transform to the
-`Transform` component each frame.
+Implement the 5-phase animation system described in
+`vulkanalia_full_animation_system.md` (excluding the fighting-game
+frame system, which is deferred to its own spec) as a new
+`crates/animation/` crate, integrated with our existing `rend3`
+renderer and `engine-core` ECS. The animation system is a CPU-driven
+system that evaluates animations and writes the resulting transform
+to the `Transform` component each frame.
+
+## Resolved design decisions
+
+| # | Decision | Rationale |
+|---|----------|-----------|
+| 1 | New workspace member `crates/animation/` | Clean separation; can be reused by other renderers; matches existing crate pattern (asset-pipe, mod-loader, ecs-core). |
+| 2 | Skeletal mesh code (Phase 5) gated by `feature = "skeletal"`, default on | Lets downstream users disable bone SSBO + skinning shader for smaller binaries when not needed. |
+| 3 | ~~Fighting game frame system~~ **DEFERRED** to a separate spec | Animation system stays generic; fighting-game specifics (hitboxes, frame data) belong with the game spec. |
+| 4 | Dynamic SSBO sized to bone count, **capped at 256 bones** | 256 * 64 bytes = 16 KB per renderer; within Vulkan's min `maxUniformBufferRange` (64 KB). Allocations only pay for what's used. |
+| 5 | Register `Animator` itself with the rollback registry | Animation playback state (time, looping, blend progress) is deterministic across peers; each peer advances its own by the same dt and arrives at the same `Transform`. |
 
 ## Key adaptations from the source doc
 
@@ -58,7 +69,7 @@ does not.
 | 7 | No `Vertex.bone_ids` / `Vertex.weights` (skeletal) | 5 | L |
 | 8 | No bone matrix SSBO / uniform buffer in shader | 5 | L |
 | 9 | No skeletal shader (vertex shader skinning code) | 5 | M |
-| 10 | No `FrameData` + `Move` (fighting game frame system) | 6 | M |
+| 10 | ~~No `FrameData` + `Move` (fighting game frame system)~~ DEFERRED | 6 | — |
 | 11 | No Vulkan integration helper (`UBO { model: glam::Mat4 }`) | "Vulkan Integration" | XS |
 
 **Effort scale**: XS = < 30 min, S = 30 min – 2 hr, M = 2 – 4 hr, L = 4+ hr
@@ -148,29 +159,21 @@ the vertex shader, manage bone matrices on CPU.
 6. **5.6** — Tests: 2+ tests (skinning math correctness, bone
    hierarchy evaluation).
 
-### Phase 6: Fighting game frame system (M, 3 sub-steps)
-
-**Goal**: Add `FrameData` + `Move` for frame-perfect fighting game
-mechanics (hitbox sync with animation frames).
-
-1. **6.1** — Add `FrameData { frame: u32, hitbox_active: bool }` and
-   `Move { frames: Vec<FrameData> }` types in `animation::combat`.
-2. **6.2** — Add a `current_frame()` method on `Move` that returns
-   the active `FrameData` for the current animation time.
-3. **6.3** — Add an `ActiveHitbox` ECS component that holds the
-   current hitbox state (read by the gameplay systems for collision
-   detection). Wire it up so the animation time drives the active
-   frame.
-
-### Phase 7: Vulkan integration helper (XS, 1 sub-step)
+### Phase 6: Vulkan integration helper (XS, 1 sub-step)
 
 **Goal**: Provide a helper that the renderer uses to upload the model
 matrix to the per-frame UBO.
 
-1. **7.1** — Add `animation::vulkan::model_matrix_ubo(transform:
+1. **6.1** — Add `animation::vulkan::model_matrix_ubo(transform:
    &Transform) -> [[f32; 4]; 4]` that returns the column-major matrix
    for the UBO. The renderer already does this; the helper is a
    thin wrapper for consistency.
+
+**Out of scope (deferred to a separate spec)**:
+- `FrameData { frame, hitbox_active }`, `Move { frames }`,
+  `ActiveHitbox` ECS component, and the per-frame hitbox
+  activation logic. These are fighting-game-specific and belong
+  in a future combat spec.
 
 ## Order of execution
 
@@ -179,8 +182,8 @@ matrix to the per-frame UBO.
 3. Phase 3 (blending) — extends Phase 1+2
 4. Phase 4 (multi-animation + ECS) — first usable in-game
 5. Phase 5 (skeletal animation) — biggest, depends on Phase 4
-6. Phase 6 (fighting game frame system) — game-specific, optional for v1
-7. Phase 7 (Vulkan integration helper) — wraps up the rendering side
+   (gated by `feature = "skeletal"`, default on)
+6. Phase 6 (Vulkan integration helper) — wraps up the rendering side
 
 ## Estimated total effort
 
@@ -191,9 +194,8 @@ matrix to the per-frame UBO.
 | 3 — Blending | S | 2 |
 | 4 — Multi-anim + ECS | M | 4 |
 | 5 — Skeletal | L | 6 |
-| 6 — Frame system | M | 3 |
-| 7 — Vulkan integration | XS | 1 |
-| **Total** | **~3-4 days** | **21 sub-steps** |
+| 6 — Vulkan integration | XS | 1 |
+| **Total** | **~3 days** | **18 sub-steps** |
 
 ## Per-step workflow (matches user preference)
 
@@ -206,10 +208,12 @@ For each sub-step:
 
 ## Out of scope (deferred)
 
+- **Fighting game frame system** (`FrameData`, `Move`, `ActiveHitbox`):
+  per resolved decision 3, deferred to a separate combat spec.
 - **Asset import pipeline** (gltf skins, animations): the doc says
   "Build each phase incrementally" and "Keep CPU-driven first, then
   move to GPU". Loading animations from glTF is a separate concern
-  (could be Phase 8+ if needed).
+  (could be Phase 7+ if needed).
 - **Inverse kinematics**: not in the source doc.
 - **Morph targets / blend shapes**: not in the source doc.
 - **Animation events / timeline markers** (Unity-style): not in the
@@ -217,31 +221,28 @@ For each sub-step:
 - **Animation blending trees** (multiple layers with masks): the
   source doc has a simple `Animator` with one `current` and one
   `next`. Complex blending trees are out of scope.
+- **>256 bones per mesh**: the SSBO cap means very large skeletons
+  (giant monsters, vehicles) will need a follow-up spec (split into
+  multiple draw calls, or instanced bone matrices).
 
 ## Risks
 
 | Risk | Likelihood | Impact | Mitigation |
 |------|-----------|--------|------------|
 | cgmath Quaternion slerp differs from glam | L | L | Test the slerp output against known values |
-| Bone matrix SSBO descriptor requires pipeline layout change | M | M | Phase 5 has fallback: put bones in push constants (max 256 bytes) instead of SSBO |
-| Fighting game frame system scope creep | M | M | Defer to v2; ship Phase 1-5 only |
+| Bone matrix SSBO descriptor requires pipeline layout change | M | M | Feature flag `skeletal` lets us skip the bone binding when no skeletal meshes are present; fallback is push constants (max 256 bytes) |
 | Per-frame animation update cost (CPU) | L | M | For >1000 entities, add a "dirty" flag to skip non-animated entities |
-| Vertex format change breaks existing mesh assets | M | M | Default bone_ids to `[0,0,0,0]` so existing meshes still work; add a feature flag for skeletal meshes |
+| Vertex format change breaks existing mesh assets | M | M | Default `bone_ids` and `weights` to `[0,0,0,0]` so existing meshes still work; feature flag `skeletal` gates the bone SSBO binding |
+| 256-bone cap too low for some skeletons | L | M | Cap is a soft limit; can be raised later; giant skeletons go in a follow-up spec |
+| Rollback drift on `Animator` time | L | M | `Animator` is registered with the registry; tests verify identical dt advancement produces identical `Transform` |
 
-## Open questions
+## Resolved questions (decided 2026-06-24)
 
-1. Should the animation crate be a new workspace member (`crates/animation/`)
-   or live inside `rend3` (renderer-coupled)?
-2. Should skeletal meshes be opt-in via a feature flag (so simple cube
-   renders stay fast)?
-3. Should the fighting game frame system be Phase 6 of this refactor
-   or moved to a separate "combat" spec?
-4. Inverse bind poses: stored per-bone on CPU, uploaded per-frame to
-   the SSBO. Acceptable for ≤100 bones; needs a different approach
-   for >100.
-5. Should the `Animator` component itself be registered with the
-   rollback registry (for `blend_time` + `blend_elapsed` to sync across
-   peers)?
+1. **Q: New crate vs inside rend3?** A: New crate `crates/animation/`.
+2. **Q: Feature flag for skeletal?** A: Yes, `feature = "skeletal"`, default on.
+3. **Q: Fighting game frame system scope?** A: Deferred to separate spec.
+4. **Q: >100 bones?** A: Dynamic SSBO, capped at 256 bones per mesh.
+5. **Q: Register `Animator` with rollback?** A: Yes, register it directly.
 
 ## References
 

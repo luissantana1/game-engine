@@ -128,47 +128,34 @@ impl Animator {
 }
 ```
 
-### 2.5 Phase 5 — Skeletal mesh
+### 2.5 Phase 5 — Skeletal mesh (gated by `feature = "skeletal"`)
 
 ```rust
+/// Maximum number of bones per skeletal mesh (soft cap).
+pub const MAX_BONES: u32 = 256;
+
 /// Skeletal mesh data: bone count, current bone matrices, inverse bind poses.
+#[cfg(feature = "skeletal")]
 pub struct SkeletalMesh {
-    pub bone_count: u32,
+    pub bone_count: u32,                       // <= MAX_BONES
     pub bone_matrices: Vec<Matrix4<f32>>,
     pub inverse_bind_poses: Vec<Matrix4<f32>>,
 }
 
+#[cfg(feature = "skeletal")]
 impl SkeletalMesh {
     /// Evaluate bone transforms from per-bone animation times.
+    /// Returns `AnimationError::BoneIndexOutOfRange` if any bone index
+    /// exceeds `bone_count`.
     pub fn evaluate_bone_transforms(
         &self,
         animations: &[&Animation],
         times: &[f32],
-    ) -> Vec<Matrix4<f32>>;
+    ) -> Result<Vec<Matrix4<f32>>, AnimationError>;
 }
 ```
 
-### 2.6 Phase 6 — Fighting game frame system
-
-```rust
-/// Per-frame data for a fighting game move: hitbox activation window.
-pub struct FrameData {
-    pub frame: u32,
-    pub hitbox_active: bool,
-}
-
-/// A complete move: a sequence of frames, each potentially activating a hitbox.
-pub struct Move {
-    pub frames: Vec<FrameData>,
-}
-
-impl Move {
-    /// Return the FrameData active at the given animation time, or None.
-    pub fn current_frame(&self, animation_time: f32) -> Option<FrameData>;
-}
-```
-
-### 2.7 Phase 7 — Vulkan integration
+### 2.6 Phase 6 — Vulkan integration
 
 ```rust
 pub mod vulkan {
@@ -194,6 +181,8 @@ existing `Transform::to_matrix()` which already returns `[[f32; 4]; 4]`.
 use animation::Animator;
 
 /// Wrapper component that bridges ECS to `animation::Animator`.
+/// Registered with the rollback registry so that animation playback
+/// state (time, blend progress) is deterministic across peers.
 #[derive(Debug, Clone)]
 pub struct AnimatorComponent {
     pub animator: Animator,
@@ -213,17 +202,14 @@ impl Default for AnimatorComponent {
 ```rust
 pub fn register_game_components(registry: &mut rollback_net::registry::RollbackRegistry) {
     // ... existing registrations ...
-
-    #[cfg(feature = "animation")]
-    {
-        registry.register_with_clone::<AnimatorComponent>();
-        registry.register_default_checksum::<AnimatorComponent>();
-    }
+    registry.register_with_clone::<AnimatorComponent>();
+    registry.register_default_checksum::<AnimatorComponent>();
 }
 ```
 
-The `animation` feature flag (default on) gates the new registration.
-Without the flag, the `Animator` doesn't exist in the registry.
+`AnimatorComponent` is always registered (not gated by a feature flag
+— animation is a core subsystem). Skeletal mesh support is gated by
+the `skeletal` feature flag in the `rend3` crate.
 
 ## 4. `crates/engine-core/src/systems.rs` (modified)
 
@@ -382,11 +368,11 @@ pub mod systems;
 | `MeshRef` component | unchanged | ✓ |
 | `Vertex` (no bone fields) | extended with `bone_ids` + `weights` | **Layout change**: existing glTF-loaded meshes need defaults set in the glTF loader |
 | `generate_cube_mesh` | sets `bone_ids` and `weights` to defaults | ✓ |
-| `register_game_components` | adds `AnimatorComponent` registration (behind feature flag) | ✓ |
+| `register_game_components` | adds `AnimatorComponent` registration (always on) | ✓ |
 | `world_to_renderables_system` | unchanged | ✓ |
-| `render_frame` | optional bone SSBO upload (skipped for non-skeletal) | ✓ |
-| Descriptor set | new binding 4 (bone SSBO) — optional | ✓ (skipped when no skeletal mesh) |
-| `triangle.vert` shader | adds skinning math (no-op for `weights = [0, 0, 0, 0]`) | ✓ |
+| `render_frame` | optional bone SSBO upload (skipped when `feature = "skeletal"` is off) | ✓ |
+| Descriptor set | new binding 4 (bone SSBO) — optional | ✓ (skipped when no skeletal mesh or `skeletal` feature is off) |
+| `triangle.vert` shader | adds skinning math (no-op for `weights = [0, 0, 0, 0]`) | ✓ (skin code is inside `#ifdef SKELETAL` block) |
 
 ## 11. Error types
 
@@ -395,10 +381,12 @@ pub mod systems;
 pub enum AnimationError {
     #[error("animation has zero duration; cannot evaluate")]
     ZeroDuration,
-    #[error("bone index {0} out of range (max {1})")]
+    #[error("bone index {0} out of range (max {1}, cap is {MAX_BONES})")]
     BoneIndexOutOfRange(u32, u32),
     #[error("skeletal mesh has no bone matrices uploaded")]
     NoBonesUploaded,
+    #[error("skeletal mesh has {0} bones; cap is {MAX_BONES}")]
+    TooManyBones(u32),
 }
 ```
 

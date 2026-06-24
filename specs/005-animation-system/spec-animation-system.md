@@ -4,37 +4,55 @@
 **Source doc**: [../../../documentation/vulkanalia_full_animation_system.md](../../../documentation/vulkanalia_full_animation_system.md)
 **Plan**: [plan-animation-system.md](plan-animation-system.md)
 **Contract**: [contracts/animation-system-interface.md](contracts/animation-system-interface.md)
-**Status**: Draft (not implemented)
+**Status**: Draft (not implemented). Spec scope revised 2026-06-24 to
+defer fighting game frame system to its own spec.
 
 ## Overview
 
 A CPU-driven animation system that evaluates keyframe-based animations
 (position, rotation, scale) and writes the resulting transform to the
 `Transform` component each frame. The system supports blending between
-two animations, quaternion-based rotation, and (in later phases)
-skeletal animation via GPU skinning and frame-perfect fighting game
-mechanics.
+two animations, quaternion-based rotation, and (in Phase 5) skeletal
+animation via GPU skinning.
+
+The fighting-game frame system from the source doc (Phase 6 there) is
+**deferred to a separate combat spec** — the animation crate stays
+generic.
+
+## Resolved design decisions
+
+| # | Decision | Implication |
+|---|----------|-------------|
+| 1 | New crate `crates/animation/` | Separate workspace member; reuses cgmath via `workspace = true` |
+| 2 | `feature = "skeletal"` (default on) | Gates Phase 5 code: `Vertex.bone_ids/weights`, bone SSBO, skinning shader, `SkeletalMesh` |
+| 3 | Fighting-game frame system **DEFERRED** | No `FrameData`, `Move`, `ActiveHitbox` in this spec |
+| 4 | Dynamic SSBO, capped at **256 bones** per mesh | Each skeletal mesh has its own bone SSBO; 16 KB max |
+| 5 | Register `Animator` with rollback registry | Playback state syncs across peers; deterministic per-frame |
 
 ## Scope
 
-In scope:
+In scope (5 phases):
 - `crates/animation/` — new crate
   - Phase 1: `Keyframe`, `Animation`, `AnimationPlayer`, `evaluate`
   - Phase 2: `RotKeyframe`, `slerp`, quaternion-based rotation
-  - Phase 3: `blend` for two animations
-  - Phase 4: `Animator` (current + next + blend_time), ECS component
-  - Phase 5: skeletal mesh + bone matrices + skinning shader
-  - Phase 6: `FrameData`, `Move`, `ActiveHitbox` (fighting game)
-  - Phase 7: Vulkan UBO helper
+  - Phase 3: `blend_vec3` for two animations
+  - Phase 4: `Animator` (current + next + blend_time), ECS component,
+    `animation_system`, rollback registration
+  - Phase 5: `SkeletalMesh`, bone matrices, `Vertex.bone_ids/weights`,
+    bone SSBO descriptor, skinning vertex shader
+  - Phase 6: `vulkan::model_matrix_ubo` helper
 - ECS integration in `crates/engine-core/`
 - `rend3` changes: `Vertex` extended with `bone_ids` + `weights`,
-  bone matrix descriptor binding, skinning vertex shader
+  optional bone matrix descriptor binding, skinning vertex shader
 
-Out of scope:
-- glTF / asset import of animations (could be a Phase 8+ if needed)
+Out of scope (deferred to other specs):
+- **Fighting game frame system** (`FrameData`, `Move`, `ActiveHitbox`)
+  — separate combat spec
+- glTF / asset import of animations (could be a future spec)
 - Inverse kinematics
 - Morph targets / blend shapes
 - Complex blending trees (multiple layers with masks)
+- Skeletons with > 256 bones (split draw calls)
 
 ## Public API
 
@@ -103,13 +121,16 @@ impl Animator {
 }
 
 // === Phase 5 ===
+// (gated by `feature = "skeletal"`, default on)
 
+#[cfg(feature = "skeletal")]
 pub struct SkeletalMesh {
-    pub bone_count: u32,
+    pub bone_count: u32,                       // <= 256
     pub bone_matrices: Vec<cgmath::Matrix4<f32>>,
     pub inverse_bind_poses: Vec<cgmath::Matrix4<f32>>,
 }
 
+#[cfg(feature = "skeletal")]
 impl SkeletalMesh {
     pub fn evaluate_bone_transforms(
         &self,
@@ -119,22 +140,6 @@ impl SkeletalMesh {
 }
 
 // === Phase 6 ===
-
-pub struct FrameData {
-    pub frame: u32,
-    pub hitbox_active: bool,
-}
-
-pub struct Move {
-    pub frames: Vec<FrameData>,
-}
-
-impl Move {
-    /// Returns the FrameData active at the given animation time.
-    pub fn current_frame(&self, animation_time: f32) -> Option<FrameData>;
-}
-
-// === Phase 7 ===
 
 pub mod vulkan {
     /// Returns the column-major 4x4 matrix for the per-frame UBO.
@@ -238,7 +243,6 @@ pub fn animation_system(world: &mut World, dt: f32) -> u64;
 | `duration` is 0 | Division-by-zero in time-wrap | Return identity matrix; document `duration > 0` requirement |
 | `blend_time` is 0 | Immediate transition (no blend) | Treat as instant snap; current = next |
 | `SkeletalMesh` has more bones than the SSBO can hold | Return error from `evaluate_bone_transforms` | Log error; render without skinning (use identity) |
-| Frame time in `Move` is past the last frame | `current_frame` returns `None` | Treat as no hitbox active; gameplay systems see "post-active" state |
 | Animation time exceeds `duration` (non-looping) | Clamp to `duration` in `evaluate` | Entity stops at last keyframe |
 
 ## Dependencies
@@ -298,12 +302,11 @@ Each `mat4` is column-major (matches cgmath `Matrix4`).
 - [ ] Phase 4 — `Animator`, `AnimatorComponent`, `animation_system`
 - [ ] Phase 4 — `Animator` registered with rollback registry
 - [ ] Phase 5 — `Vertex.bone_ids` / `Vertex.weights` added
-- [ ] Phase 5 — `SkeletalMesh` struct + bone evaluation
+- [ ] Phase 5 — `SkeletalMesh` struct + bone evaluation (feature = "skeletal")
 - [ ] Phase 5 — vertex shader updated with skinning math
 - [ ] Phase 5 — bone matrix SSBO descriptor binding
-- [ ] Phase 6 — `FrameData`, `Move`, `ActiveHitbox` (game-specific)
-- [ ] Phase 7 — `vulkan::model_matrix_ubo` helper
-- [ ] 20+ new unit tests across all phases
+- [ ] Phase 6 — `vulkan::model_matrix_ubo` helper
+- [ ] 15+ new unit tests across all phases
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` clean
 - [ ] `cargo test --workspace` 100% pass rate
 - [ ] `cargo run --bin engine-core` smoke test (engine starts + 30s no crash)
@@ -336,12 +339,9 @@ Each `mat4` is column-major (matches cgmath `Matrix4`).
 - `test_skeletal_mesh_evaluate_bone_transforms`: 1 bone, identity
 - `test_skeletal_mesh_default`: empty mesh
 - `test_vertex_with_bone_ids`: default = no skinning
+- `test_skeletal_mesh_max_bones`: 256 bones accepted; 257 returns error
 
 ### Phase 6
-- `test_move_current_frame_middle`: active frame
-- `test_move_current_frame_past_end`: returns None
-
-### Phase 7
 - `test_model_matrix_ubo_translation`: matches `Transform::to_matrix()`
 
 ## Migration compatibility
@@ -356,9 +356,5 @@ Each `mat4` is column-major (matches cgmath `Matrix4`).
 
 ## Open questions
 
-See plan-animation-system.md § Open questions. In short:
-1. New workspace member `crates/animation/` or inside `rend3`?
-2. Skeletal mesh opt-in via feature flag?
-3. Fighting game frame system: Phase 6 of this refactor or separate spec?
-4. >100 bones: how to handle SSBO size limits?
-5. Should `Animator` itself be registered with the rollback registry?
+None — all 5 questions resolved 2026-06-24. See
+plan-animation-system.md § Resolved questions for decisions.
