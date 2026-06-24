@@ -111,8 +111,7 @@ pub fn scan_mod_dir(mod_root: &Path) -> Result<LoadedMods, ModLoadError> {
         .map(|entry| entry.path())
         .collect::<Vec<_>>();
 
-    let mut manifests = Vec::new();
-    let mut mod_dirs = Vec::new();
+    let mut parsed: Vec<(ModManifest, PathBuf)> = Vec::new();
 
     for mod_dir in entries {
         let manifest_path = mod_dir.join("mod.json");
@@ -142,9 +141,21 @@ pub fn scan_mod_dir(mod_root: &Path) -> Result<LoadedMods, ModLoadError> {
             });
         }
 
-        manifests.push(manifest);
-        mod_dirs.push(mod_dir);
+        parsed.push((manifest, mod_dir));
     }
+
+    // Phase A.1: deterministic ordering.
+    // Sort by (priority DESC, name ASC) so the returned Vec is
+    // stable across OSes (read_dir order is OS-dependent). This
+    // prevents rollback desyncs caused by different mod load
+    // orders on different machines.
+    parsed.sort_by(|a, b| {
+        b.0.priority
+            .cmp(&a.0.priority)
+            .then_with(|| a.0.name.cmp(&b.0.name))
+    });
+
+    let (manifests, mod_dirs): (Vec<ModManifest>, Vec<PathBuf>) = parsed.into_iter().unzip();
 
     let overlay = AssetOverlay::build(&manifests, mod_root);
     Ok(LoadedMods {
@@ -172,16 +183,21 @@ mod tests {
     }
 
     fn write_mod(dir: &Path, name: &str, assets: &[&str]) {
+        write_mod_with_priority(dir, name, assets, 50);
+    }
+
+    fn write_mod_with_priority(dir: &Path, name: &str, assets: &[&str], priority: u32) {
         let mod_dir = dir.join(name);
         fs::create_dir_all(&mod_dir).unwrap();
         let manifest = format!(
             r#"{{
                 "name": "{}",
                 "version": "1.0",
-                "priority": 50,
+                "priority": {},
                 "assets": [{}]
             }}"#,
             name,
+            priority,
             assets
                 .iter()
                 .map(|a| format!("\"{}\"", a))
@@ -291,5 +307,52 @@ mod tests {
         assert!(loaded.manifest_by_name("mod-a").is_some());
         assert!(loaded.manifest_by_name("mod-b").is_some());
         assert!(loaded.manifest_by_name("nonexistent").is_none());
+    }
+
+    /// Phase A.1: scan_mod_dir sorts manifests by (priority DESC, name ASC).
+    /// Prevents rollback desyncs caused by OS-dependent read_dir order.
+    #[test]
+    fn test_scan_sorts_by_priority_desc_name_asc() {
+        let dir = temp_dir();
+        // Create mods in OS-arbitrary order with mixed priorities.
+        // Create in reverse-alphabetical + mixed priority order to
+        // ensure the sort is what's making the order, not the create order.
+        write_mod_with_priority(dir.path(), "zebra-mod", &[], 50);
+        write_mod_with_priority(dir.path(), "alpha-mod", &[], 100);
+        write_mod_with_priority(dir.path(), "beta-mod", &[], 100);
+        write_mod_with_priority(dir.path(), "gamma-mod", &[], 25);
+
+        let loaded = scan_mod_dir(dir.path()).unwrap();
+        let names: Vec<&str> = loaded.manifests.iter().map(|m| m.name.as_str()).collect();
+
+        // Expected: priority 100 first (alpha before beta by name ASC),
+        // then priority 50 (zebra), then priority 25 (gamma).
+        assert_eq!(
+            names,
+            vec!["alpha-mod", "beta-mod", "zebra-mod", "gamma-mod"],
+            "mod order should be (priority DESC, name ASC)"
+        );
+    }
+
+    /// Phase A.1: mod_dirs Vec stays aligned with the sorted manifests Vec.
+    /// This is critical because despawn / hot-reload use mod_dirs to
+    /// identify which directory a mod came from.
+    #[test]
+    fn test_scan_mod_dirs_stay_aligned_with_manifests() {
+        let dir = temp_dir();
+        write_mod_with_priority(dir.path(), "zebra-mod", &[], 50);
+        write_mod_with_priority(dir.path(), "alpha-mod", &[], 100);
+        write_mod_with_priority(dir.path(), "beta-mod", &[], 100);
+
+        let loaded = scan_mod_dir(dir.path()).unwrap();
+        assert_eq!(loaded.manifests.len(), loaded.mod_dirs.len());
+        for (m, d) in loaded.manifests.iter().zip(loaded.mod_dirs.iter()) {
+            assert_eq!(
+                d.file_name().and_then(|n| n.to_str()),
+                Some(m.name.as_str()),
+                "manifest {:?} should be paired with its own directory",
+                m.name
+            );
+        }
     }
 }
