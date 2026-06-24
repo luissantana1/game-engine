@@ -1388,6 +1388,7 @@ impl Renderer {
         self.framebuffers.clear();
         device.free_command_buffers(self.command_pool, &self.command_buffers);
         self.command_buffers.clear();
+        self.destroy_command_pools(device);
         device.destroy_swapchain_khr(self.swapchain, None);
         self.swapchain = vk::SwapchainKHR::null();
         self.images_in_flight.clear();
@@ -2071,7 +2072,6 @@ impl Renderer {
         Ok(())
     }
 
-    #[allow(dead_code)]
     unsafe fn destroy_command_pools(&mut self, device: &Device) {
         for &pool in &self.command_pools {
             device.destroy_command_pool(pool, None);
