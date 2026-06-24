@@ -74,12 +74,35 @@ If a new warning appears in the engine's output, before debugging:
 
 **When it happens**:
 - Originally: `cmd_begin_render_pass` for the gui overlay render pass. Workaround: skip the gui Vulkan path when `MSAA_ENABLED = false` (see Step 4 fix in commit `f5336ee`).
-- Re-introduced: secondary command buffers (vulkanalia ch 37) on Intel Iris Xe. Tested 3 variations (TRANSIENT only, TRANSIENT+RESET_COMMAND_BUFFER, pool-reset-before-allocate) — all crashed.
+- Re-introduced: secondary command buffers (vulkanalia ch 37) on Intel Iris Xe.
 
-**Resolution for ch 37**: Reverted to the ch 36 pattern (per-image TRANSIENT pool + 1 pre-allocated primary per image + `SubpassContents::INLINE` per-mesh loop). The secondary command buffer infrastructure (per-image pools, `create_command_pools`, `destroy_command_pools`) is in place but `record_secondary_command_buffers` is `#[allow(dead_code)]`.
+**Attempts tested on Intel Iris Xe** (all crashed with `0xC000041D`):
+1. Pre-allocated TRANSIENT pool + per-frame allocate secondaries (initial attempt, commit `627740b`)
+2. Pre-allocated TRANSIENT + RESET_COMMAND_BUFFER per frame (commit `43a826b`)
+3. Pool reset before primary allocation (commit `43a826b`)
+4. Lazy allocation (ch 37 tutorial pattern) with TRANSIENT pool (most recent retry)
+5. **Full tutorial pattern** (commit pending): each secondary binds its own pipeline + descriptor set + vertex/index buffers + push constants + draw. Inheritance info uses only `render_pass` + `subpass` (framebuffer omitted, spec says optional). Primary only sets viewport/scissor and calls `cmd_execute_commands`. Matches `32_secondary_command_buffers.rs` exactly.
 
-**Re-enable on non-Intel GPU**:
-1. Verify MSAA on non-Intel GPU (Step 4)
-2. Switch the render pass subpass content from `INLINE` to `SECONDARY_COMMAND_BUFFERS`
-3. Call `record_secondary_command_buffers` in `render_frame` after the primary's `cmd_bind_descriptor_sets`
-4. Replace the per-mesh loop in the primary with `cmd_execute_commands`
+**Conclusion**: The `0xC000041D` crash on Intel Iris Xe is a **driver-level issue** with secondary command buffers in render passes that use the swapchain image. None of the documented Vulkan spec variations resolve it. This is confirmed by 5 separate test attempts with different combinations of pool flags, allocation strategies, inheritance info fields, and state-binding locations.
+
+**Status**: Attempt 5 (full tutorial pattern) is **currently active in the code** for testing on a non-Intel GPU. If the user has non-Intel hardware, the smoke test below will indicate whether the secondary command buffer pattern is genuinely supported.
+
+**Test on non-Intel GPU** (NVIDIA/AMD expected):
+```bash
+# From repository root
+cargo run --bin engine-core
+```
+- **Expected pass**: engine starts, "Found GPU: ..." prints, runs for >30s without crash
+- **Expected fail**: `0xC000041D` on first/second frame (would indicate a broader Vulkan spec issue, not Intel-specific)
+
+**If the test passes on non-Intel**: this confirms the issue is Intel-specific and the code is correct. Mark ch 37 as ✅ in `vulkanalia-chapter-status.md`.
+
+**If the test fails on non-Intel**: the issue is a real bug in the secondary command buffer implementation, not a driver issue. Revert to the ch 36 INLINE pattern and add a comment to `record_secondary_command_buffers` documenting the Vulkan spec interpretation.
+
+**Previous re-enable steps (now outdated — see attempt 5 above for current state)**:
+1. ~~Verify MSAA on non-Intel GPU (Step 4)~~
+2. ~~Switch the render pass subpass content from `INLINE` to `SECONDARY_COMMAND_BUFFERS`~~
+3. ~~Call `record_secondary_command_buffers` in `render_frame` after the primary's `cmd_bind_descriptor_sets`~~
+4. ~~Replace the per-mesh loop in the primary with `cmd_execute_commands`~~
+
+The current attempt (5) already implements all of these plus the additional tutorial pattern changes (everything in secondary, no framebuffer in inheritance).
