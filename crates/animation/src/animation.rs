@@ -3,33 +3,57 @@
 //! returns the model matrix at a given time.
 //!
 //! See `specs/005-animation-system/contracts/animation-system-interface.md`
-//! section 2.1 for the full API.
+//! section 2.1 + 2.2 for the full API.
 
 use cgmath::{Matrix4, Quaternion, SquareMatrix, Vector3};
 
 use crate::keyframe::Keyframe;
 use crate::lerp;
 
-/// Quaternion rotation keyframe (full implementation lands in Phase 2).
-/// Defined here so the rest of Phase 1 can be type-checked.
+/// Quaternion rotation keyframe.
+///
+/// Used for the `rotation_keys` track of [`Animation`]. The
+/// quaternion is stored as `Quaternion<f32>` (cgmath's native
+/// representation, equivalent to glam's `Quat`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RotKeyframe {
     pub time: f32,
     pub value: Quaternion<f32>,
 }
 
+impl Default for RotKeyframe {
+    fn default() -> Self {
+        Self {
+            time: 0.0,
+            value: Quaternion::new(1.0, 0.0, 0.0, 0.0),
+        }
+    }
+}
+
+/// Spherical linear interpolation between two quaternions.
+///
+/// Thin wrapper around cgmath's `Quaternion::slerp` so it's
+/// discoverable as `animation::slerp`. Caller is responsible for
+/// clamping `t` to `[0.0, 1.0]` if needed.
+#[inline]
+pub fn slerp(a: Quaternion<f32>, b: Quaternion<f32>, t: f32) -> Quaternion<f32> {
+    a.slerp(b, t)
+}
+
 /// Animation asset: keyframe tracks for position, rotation, and scale.
 ///
 /// `duration` is the animation length in seconds. `evaluate` clamps
-/// the input `time` to `[0.0, duration]`, then linearly interpolates
-/// between the two keyframes that bracket `time` on each track.
+/// the input `time` to `[0.0, duration]`, then interpolates between
+/// the two keyframes that bracket `time` on each track. Position and
+/// scale tracks use linear interpolation; rotation uses slerp.
 ///
 /// To wrap (loop), the caller (e.g., `AnimationPlayer::step`) should
 /// reduce `time` to the `[0, duration)` range before calling `evaluate`.
 ///
 /// Empty animations (no keyframes on any track, or `duration <= 0.0`)
 /// evaluate to the identity matrix. Tracks with no keyframes use
-/// sensible defaults: position `(0, 0, 0)`, scale `(1, 1, 1)`.
+/// sensible defaults: position `(0, 0, 0)`, scale `(1, 1, 1)`,
+/// rotation = identity quaternion.
 #[derive(Debug, Clone, Default)]
 pub struct Animation {
     pub position_keys: Vec<Keyframe>,
@@ -82,6 +106,17 @@ impl Animation {
         sample_vec3(&self.scale_keys, time, Vector3::new(1.0, 1.0, 1.0))
     }
 
+    /// Sample the rotation track at `time` using slerp between
+    /// bracketing keyframes. Returns the identity quaternion if
+    /// the track is empty.
+    pub fn sample_rotation(&self, time: f32) -> Quaternion<f32> {
+        sample_quat(
+            &self.rotation_keys,
+            time,
+            Quaternion::new(1.0, 0.0, 0.0, 0.0),
+        )
+    }
+
     /// Evaluate the animation at `time` and return the model matrix.
     ///
     /// Behavior:
@@ -91,8 +126,6 @@ impl Animation {
     ///   For looping, reduce `time` to `[0, duration)` before calling.
     /// - If a track has no keyframes, a sensible default is used
     ///   (position = (0,0,0), scale = (1,1,1), rotation = identity).
-    /// - Rotation track is currently ignored; Phase 2 adds quaternion
-    ///   sampling.
     pub fn evaluate(&self, time: f32) -> Matrix4<f32> {
         if self.duration <= 0.0 {
             return Matrix4::identity();
@@ -101,9 +134,7 @@ impl Animation {
 
         let position = self.sample_position(t);
         let scale = self.sample_scale(t);
-        // Phase 2: sample rotation from rotation_keys (currently identity).
-        // Quaternion::new(w, x, y, z). Identity is w=1, xyz=0.
-        let rotation = Quaternion::new(1.0, 0.0, 0.0, 0.0);
+        let rotation = self.sample_rotation(t);
 
         let translation = Matrix4::from_translation(position);
         let s = Matrix4::from_nonuniform_scale(scale.x, scale.y, scale.z);
@@ -115,13 +146,6 @@ impl Animation {
 
 /// Sample a vec3 keyframe track at time `t`, returning `default`
 /// if the track is empty.
-///
-/// Behavior:
-/// - Empty: `default`
-/// - Single keyframe: that keyframe's value
-/// - `t` before first keyframe: first keyframe's value
-/// - `t` after last keyframe: last keyframe's value
-/// - Otherwise: linear interpolation between the two bracketing keyframes
 fn sample_vec3(keys: &[Keyframe], t: f32, default: Vector3<f32>) -> Vector3<f32> {
     if keys.is_empty() {
         return default;
@@ -151,10 +175,41 @@ fn sample_vec3(keys: &[Keyframe], t: f32, default: Vector3<f32>) -> Vector3<f32>
     default
 }
 
+/// Sample a quaternion keyframe track at time `t` using slerp,
+/// returning `default` if the track is empty.
+fn sample_quat(keys: &[RotKeyframe], t: f32, default: Quaternion<f32>) -> Quaternion<f32> {
+    if keys.is_empty() {
+        return default;
+    }
+    if keys.len() == 1 {
+        return keys[0].value;
+    }
+    if t <= keys[0].time {
+        return keys[0].value;
+    }
+    let last = &keys[keys.len() - 1];
+    if t >= last.time {
+        return last.value;
+    }
+    for window in keys.windows(2) {
+        let a = &window[0];
+        let b = &window[1];
+        if t >= a.time && t <= b.time {
+            let span = b.time - a.time;
+            if span <= 0.0 {
+                return a.value;
+            }
+            let local_t = (t - a.time) / span;
+            return slerp(a.value, b.value, local_t);
+        }
+    }
+    default
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cgmath::Zero;
+    use cgmath::{Deg, Rotation3, Zero};
 
     #[test]
     fn test_sample_vec3_empty_returns_default() {
@@ -187,5 +242,64 @@ mod tests {
         ];
         let mid = sample_vec3(&keys, 1.0, Vector3::zero());
         assert_eq!(mid, Vector3::new(2.0, 3.0, 4.0));
+    }
+
+    #[test]
+    fn test_rot_keyframe_default_is_identity() {
+        let k = RotKeyframe::default();
+        assert_eq!(k.time, 0.0);
+        assert_eq!(k.value, Quaternion::new(1.0, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn test_slerp_identity_identity_is_identity() {
+        let a = Quaternion::new(1.0, 0.0, 0.0, 0.0);
+        let b = Quaternion::new(1.0, 0.0, 0.0, 0.0);
+        let r = slerp(a, b, 0.5);
+        // Identity slerp identity should be identity
+        assert!((r.s - 1.0).abs() < 1e-6);
+        assert!(r.v.x.abs() < 1e-6);
+        assert!(r.v.y.abs() < 1e-6);
+        assert!(r.v.z.abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_slerp_halfway_is_45_degrees() {
+        // slerp(identity, 90deg, 0.5) is unambiguous: must be 45deg
+        // about the same axis. (slerp from identity to 180deg is
+        // ambiguous because both paths are equally short.)
+        let id = Quaternion::new(1.0, 0.0, 0.0, 0.0);
+        let half = slerp(id, Quaternion::from_angle_z(Deg(90.0)), 0.5);
+        let expected = Quaternion::from_angle_z(Deg(45.0));
+        let (s, v) = (half.s, half.v);
+        let (es, ev) = (expected.s, expected.v);
+        assert!((s - es).abs() < 1e-5, "s={} es={}", s, es);
+        assert!((v.x - ev.x).abs() < 1e-5, "vx={} evx={}", v.x, ev.x);
+        assert!((v.y - ev.y).abs() < 1e-5, "vy={} evy={}", v.y, ev.y);
+        assert!((v.z - ev.z).abs() < 1e-5, "vz={} evz={}", v.z, ev.z);
+    }
+
+    #[test]
+    fn test_slerp_endpoints_preserve_inputs() {
+        // slerp(a, b, 0.0) = a, slerp(a, b, 1.0) = b
+        let a = Quaternion::from_angle_y(Deg(30.0));
+        let b = Quaternion::from_angle_y(Deg(120.0));
+        let at_zero = slerp(a, b, 0.0);
+        let at_one = slerp(a, b, 1.0);
+        let eps = 1e-5;
+        assert!((at_zero.s - a.s).abs() < eps);
+        assert!((at_one.s - b.s).abs() < eps);
+    }
+
+    #[test]
+    fn test_sample_quat_clamps_at_edges() {
+        let keys = vec![
+            RotKeyframe { time: 0.0, value: Quaternion::new(1.0, 0.0, 0.0, 0.0) },
+            RotKeyframe { time: 2.0, value: Quaternion::from_angle_z(Deg(180.0)) },
+        ];
+        let at_start = sample_quat(&keys, -10.0, Quaternion::new(1.0, 0.0, 0.0, 0.0));
+        assert_eq!(at_start, Quaternion::new(1.0, 0.0, 0.0, 0.0));
+        let at_end = sample_quat(&keys, 100.0, Quaternion::new(1.0, 0.0, 0.0, 0.0));
+        assert_eq!(at_end, Quaternion::from_angle_z(Deg(180.0)));
     }
 }
