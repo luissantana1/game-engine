@@ -3,6 +3,13 @@ name = "animation"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = []
+# Phase 5 (skeletal): bone matrices, MAX_BONES cap, SkeletalMesh type,
+# evaluate_bone_transforms. Off by default until the renderer
+# integration lands (A12.3-5 in integration.md).
+skeletal = []
+
 [dependencies]
 cgmath = { workspace = true }
 thiserror.workspace = true

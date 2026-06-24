@@ -20,6 +20,7 @@ pub mod animator;
 pub mod error;
 pub mod keyframe;
 pub mod player;
+pub mod skeletal;
 pub mod vulkan;
 
 pub use animation::{blend_vec3, slerp, Animation, RotKeyframe};
@@ -27,6 +28,7 @@ pub use animator::Animator;
 pub use error::AnimationError;
 pub use keyframe::Keyframe;
 pub use player::AnimationPlayer;
+pub use skeletal::{SkeletalMesh, MAX_BONES};
 pub use vulkan::model_matrix_ubo;
 
 /// Linear interpolation between two `Vector3<f32>` values.
