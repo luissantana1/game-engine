@@ -154,9 +154,8 @@ pub struct Renderer {
     framebuffers: Vec<vk::Framebuffer>,
     command_pool: vk::CommandPool,
     command_buffers: Vec<vk::CommandBuffer>,
-    #[allow(dead_code)]
     command_pools: Vec<vk::CommandPool>,
-    #[allow(dead_code)]
+    primary_command_buffers: Vec<vk::CommandBuffer>,
     secondary_command_buffers: Vec<Vec<vk::CommandBuffer>>,
     image_available_semaphores: [vk::Semaphore; MAX_FRAMES_IN_FLIGHT],
     render_finished_semaphores: [vk::Semaphore; MAX_FRAMES_IN_FLIGHT],
@@ -244,6 +243,7 @@ impl Renderer {
             command_pool: vk::CommandPool::null(),
             command_buffers: Vec::new(),
             command_pools: Vec::new(),
+            primary_command_buffers: Vec::new(),
             secondary_command_buffers: Vec::new(),
             image_available_semaphores: [vk::Semaphore::null(); MAX_FRAMES_IN_FLIGHT],
             render_finished_semaphores: [vk::Semaphore::null(); MAX_FRAMES_IN_FLIGHT],
@@ -459,9 +459,8 @@ impl Renderer {
             }
             self.images_in_flight[image_index] = in_flight_fence;
 
-            // Reset the per-image TRANSIENT command pool BEFORE allocating
-            // the primary command buffer. (Old self.command_pool reset
-            // removed — that pool is no longer used for per-frame work.)
+            // Reset the per-image pool (vulkanalia ch 36 pattern). Pool is
+            // TRANSIENT, so reset is fast.
             if let Err(e) = device.reset_command_pool(
                 self.command_pools[image_index],
                 vk::CommandPoolResetFlags::empty(),
@@ -474,13 +473,7 @@ impl Renderer {
                 };
             }
 
-            // Allocate primary command buffer from per-image TRANSIENT pool.
-            // (Cheap with TRANSIENT flag; pool was just reset above.)
-            let primary_alloc = vk::CommandBufferAllocateInfo::builder()
-                .command_pool(self.command_pools[image_index])
-                .level(vk::CommandBufferLevel::PRIMARY)
-                .command_buffer_count(1);
-            let command_buffer = device.allocate_command_buffers(&primary_alloc).unwrap()[0];
+            let command_buffer = self.primary_command_buffers[image_index];
             let info = vk::CommandBufferBeginInfo::builder();
             if let Err(e) = device.begin_command_buffer(command_buffer, &info) {
                 eprintln!("WARN: begin_command_buffer failed: {e}");
@@ -690,7 +683,7 @@ impl Renderer {
             device.cmd_begin_render_pass(
                 command_buffer,
                 &render_pass_info,
-                vk::SubpassContents::SECONDARY_COMMAND_BUFFERS,
+                vk::SubpassContents::INLINE,
             );
 
             let main_vp = vk::Viewport::builder()
@@ -721,19 +714,60 @@ impl Renderer {
                 &[],
             );
 
-            // Record per-mesh secondary command buffers and execute them.
-            // The descriptor set was bound above; secondaries inherit it
-            // through the render pass instance.
-            self.record_secondary_command_buffers(&device, image_index, scene);
-            let secondaries = self.secondary_command_buffers[image_index].clone();
-            if !secondaries.is_empty() {
-                device.cmd_execute_commands(command_buffer, &secondaries);
-            }
-
             let mut total_triangles = 0u32;
             let mut draw_calls = 0u32;
+            let mut current_texture = self.default_texture_handle;
+
             for renderable in &scene.renderables {
+                let model = Matrix4::from(renderable.transform);
                 if let Some(mesh) = self.mesh_cache.get(&renderable.mesh) {
+                    let tex_handle = renderable
+                        .base_color_texture
+                        .unwrap_or(self.default_texture_handle);
+                    if tex_handle != current_texture {
+                        if let Some(tex) = self.texture_cache.get(&tex_handle) {
+                            let tex_info = vk::DescriptorImageInfo::builder()
+                                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                                .image_view(tex.view)
+                                .sampler(self.texture_sampler);
+                            let tex_infos = [tex_info];
+                            let write = vk::WriteDescriptorSet::builder()
+                                .dst_set(self.descriptor_set)
+                                .dst_binding(3)
+                                .dst_array_element(0)
+                                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                                .image_info(&tex_infos);
+                            device
+                                .update_descriptor_sets(&[write], &[] as &[vk::CopyDescriptorSet]);
+                        }
+                        current_texture = tex_handle;
+                    }
+
+                    let pc = PushConstants {
+                        model,
+                        base_color: renderable.base_color,
+                        metallic: renderable.metallic,
+                        roughness: renderable.roughness,
+                    };
+                    let pc_bytes = std::slice::from_raw_parts(
+                        &pc as *const PushConstants as *const u8,
+                        size_of::<PushConstants>(),
+                    );
+                    device.cmd_push_constants(
+                        command_buffer,
+                        self.pipeline_layout,
+                        vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                        0,
+                        pc_bytes,
+                    );
+                    device.cmd_bind_vertex_buffers(command_buffer, 0, &[mesh.vertex_buffer], &[0]);
+                    device.cmd_bind_index_buffer(
+                        command_buffer,
+                        mesh.index_buffer,
+                        0,
+                        vk::IndexType::UINT16,
+                    );
+                    device.cmd_draw_indexed(command_buffer, mesh.index_count, 1, 0, 0, 0);
                     total_triangles += mesh.index_count / 3;
                     draw_calls += 1;
                 }
@@ -2027,35 +2061,20 @@ impl Renderer {
         Ok(())
     }
 
+    #[allow(dead_code)]
     unsafe fn record_secondary_command_buffers(
         &mut self,
         device: &Device,
         image_index: usize,
         scene: &Scene,
-    ) {
-        let pool = self.command_pools[image_index];
+    ) -> usize {
+        // Reuse pre-allocated secondary buffers. Reset only the ones we're
+        // about to use, and only if we used them last frame.
+        let preallocated = &self.secondary_command_buffers[image_index];
+        let count = scene.renderables.len().min(preallocated.len());
 
-        if self.secondary_command_buffers.len() != self.command_pools.len() {
-            self.secondary_command_buffers
-                .resize(self.command_pools.len(), Vec::new());
-        }
-
-        let renderable_count = scene.renderables.len();
-        let allocate_info = vk::CommandBufferAllocateInfo::builder()
-            .command_pool(pool)
-            .level(vk::CommandBufferLevel::SECONDARY)
-            .command_buffer_count(renderable_count as u32);
-
-        let allocated = device
-            .allocate_command_buffers(&allocate_info)
-            .unwrap_or_default();
-        self.secondary_command_buffers[image_index] = allocated;
-
-        for (i, renderable) in scene.renderables.iter().enumerate() {
-            if self.secondary_command_buffers[image_index].len() <= i {
-                break;
-            }
-            let cmd = self.secondary_command_buffers[image_index][i];
+        for (i, renderable) in scene.renderables.iter().take(count).enumerate() {
+            let cmd = preallocated[i];
             let mesh = match self.mesh_cache.get(&renderable.mesh) {
                 Some(m) => m,
                 None => continue,
@@ -2094,20 +2113,41 @@ impl Renderer {
 
             device.end_command_buffer(cmd).unwrap();
         }
+        count
     }
 
     unsafe fn create_command_pools(&mut self, instance: &Instance) -> Result<(), RenderError> {
         let device = self.device.as_ref().unwrap();
         let indices =
             Self::get_queue_family_indices(instance, self.physical_device, self.surface).unwrap();
+
+        // Clean up any prior state (in case of swapchain recreation).
+        for &pool in &self.command_pools {
+            device.destroy_command_pool(pool, None);
+        }
         self.command_pools.clear();
+        self.primary_command_buffers.clear();
+        self.secondary_command_buffers.clear();
+
+        // Per-image TRANSIENT pool with one pre-allocated primary per image.
+        // Pattern from vulkanalia ch 36 (recycling command buffers): the
+        // pool is reset each frame and the primary buffer is re-recorded
+        // in place.
         self.command_pools.reserve(self.swapchain_images.len());
+        self.primary_command_buffers.reserve(self.swapchain_images.len());
         for _ in 0..self.swapchain_images.len() {
             let info = vk::CommandPoolCreateInfo::builder()
                 .queue_family_index(indices.0)
                 .flags(vk::CommandPoolCreateFlags::TRANSIENT);
             let pool = device.create_command_pool(&info, None).unwrap();
             self.command_pools.push(pool);
+
+            let primary_alloc = vk::CommandBufferAllocateInfo::builder()
+                .command_pool(pool)
+                .level(vk::CommandBufferLevel::PRIMARY)
+                .command_buffer_count(1);
+            let primary = device.allocate_command_buffers(&primary_alloc).unwrap()[0];
+            self.primary_command_buffers.push(primary);
         }
         Ok(())
     }
@@ -2117,6 +2157,7 @@ impl Renderer {
             device.destroy_command_pool(pool, None);
         }
         self.command_pools.clear();
+        self.primary_command_buffers.clear();
         self.secondary_command_buffers.clear();
     }
 
