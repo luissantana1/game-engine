@@ -23,7 +23,8 @@ use engine_core::components::{
 use engine_core::fps::FpsCounter;
 use engine_core::net::client::NetClient;
 use engine_core::systems::{
-    animation_system, input_to_move_dir_system, movement_system, world_to_renderables_system,
+    animation_system, bone_matrices_system, input_to_move_dir_system, movement_system,
+    world_to_renderables_system,
 };
 use futures::executor::ThreadPool;
 use matchbox_socket::WebRtcSocketBuilder;
@@ -623,8 +624,26 @@ impl ApplicationHandler for App {
                     .map(|r| r.borrow().is_device_alive())
                     .unwrap_or(true);
 
-                if let Some(ref renderer) = self.renderer {
-                    let mut r = renderer.borrow_mut();
+                    if let Some(ref renderer) = self.renderer {
+                        let mut r = renderer.borrow_mut();
+
+                        // Phase 5 (skeletal): evaluate bone matrices
+                        // and upload to the GPU SSBO. Done before
+                        // render_frame so the SSBO has fresh data
+                        // when the frame is drawn. We need a mutable
+                        // borrow of the world (to advance the
+                        // animation time), so we use the session
+                        // directly.
+                        let bone_matrices = if let Some(ref mut session) = self.game_session {
+                            bone_matrices_system(session.world_mut(), FIXED_DT)
+                        } else if let Some(ref mut session) = self.ggrs_session {
+                            bone_matrices_system(session.world_mut(), FIXED_DT)
+                        } else {
+                            Vec::new()
+                        };
+                        if !bone_matrices.is_empty() {
+                            r.update_bone_ssbo(&bone_matrices);
+                        }
 
                     if let Some(ref mut gui) = self.gui
                         && let Some(window) = &self.window

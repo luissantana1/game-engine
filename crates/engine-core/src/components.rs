@@ -24,6 +24,30 @@ impl Default for AnimatorComponent {
     }
 }
 
+/// Phase 5 (skeletal): ECS wrapper around `animation::SkeletalMesh`.
+/// Used by the per-frame `bone_matrices_system` in `systems.rs`
+/// to evaluate bone matrices and upload them to the GPU SSBO.
+#[derive(Debug, Clone)]
+pub struct SkeletalMeshComponent {
+    pub skeletal: animation::SkeletalMesh,
+    /// Animation to drive each bone. The current implementation
+    /// uses one Animation and applies it to all bones. A future
+    /// enhancement would have per-bone animations.
+    pub bone_animation: animation::Animation,
+    /// Playback time for the bone animation.
+    pub time: f32,
+}
+
+impl Default for SkeletalMeshComponent {
+    fn default() -> Self {
+        Self {
+            skeletal: animation::SkeletalMesh::new(),
+            bone_animation: animation::Animation::default(),
+            time: 0.0,
+        }
+    }
+}
+
 /// Local-space transform for an entity.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
@@ -149,6 +173,11 @@ pub fn register_game_components(registry: &mut rollback_net::registry::RollbackR
     // sessions) is also detected by the rollback desync check.
     registry.register_with_clone::<AnimatorComponent>();
     registry.register_default_checksum::<AnimatorComponent>();
+
+    // Phase 5 (skeletal): SkeletalMeshComponent drives the bone
+    // matrix SSBO. Registered so peer rollback can sync bone state.
+    registry.register_with_clone::<SkeletalMeshComponent>();
+    registry.register_default_checksum::<SkeletalMeshComponent>();
 }
 
 #[cfg(test)]

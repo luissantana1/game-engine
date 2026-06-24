@@ -5,7 +5,8 @@ use rollback_net::input_buffer::FrameInputs;
 use rollback_net::schedule::{FIXED_DT, FrameMeta};
 
 use crate::components::{
-    AnimatorComponent, Camera, MeshRef, MoveDir, Player, RenderQueue, Transform, Velocity,
+    AnimatorComponent, Camera, MeshRef, MoveDir, Player, RenderQueue, SkeletalMeshComponent,
+    Transform, Velocity,
 };
 
 /// Movement speed in world units per second.
@@ -177,6 +178,48 @@ pub fn animation_system(world: &mut World, dt: f32) -> u64 {
         count += 1;
     }
     count
+}
+
+/// Phase 5 (skeletal): per-frame system that evaluates bone
+/// matrices for entities with a `SkeletalMeshComponent` and
+/// returns the matrices to be uploaded to the GPU SSBO.
+///
+/// The current implementation uses one global bone SSBO, so this
+/// function evaluates only the FIRST skeletal mesh entity it finds.
+/// A future enhancement would track per-mesh SSBOs.
+///
+/// Returns the bone matrices to upload, or an empty Vec if no
+/// skeletal mesh entity exists.
+pub fn bone_matrices_system(world: &mut World, dt: f32) -> Vec<cgmath::Matrix4<f32>> {
+    use animation::Animation;
+
+    // Find the first entity with a SkeletalMeshComponent.
+    let id = match world.query::<SkeletalMeshComponent>().next() {
+        Some((id, _)) => id,
+        None => return Vec::new(),
+    };
+
+    // Advance the animation time and gather (animation, time)
+    // tuples for each bone.
+    let (animations, times, mesh): (Vec<Animation>, Vec<f32>, animation::SkeletalMesh) = {
+        let Some(comp) = world.get_mut::<SkeletalMeshComponent>(id) else {
+            return Vec::new();
+        };
+        comp.time += dt;
+        let bone_count = comp.skeletal.bone_count as usize;
+        let animations: Vec<Animation> = (0..bone_count)
+            .map(|_| comp.bone_animation.clone())
+            .collect();
+        let times: Vec<f32> = (0..bone_count).map(|_| comp.time).collect();
+        // We can't move out of `comp` while `animations` and `times`
+        // are borrowing from it. Clone the SkeletalMesh.
+        (animations, times, comp.skeletal.clone())
+    };
+
+    // Evaluate bone transforms (drops the world borrow).
+    let anim_refs: Vec<&Animation> = animations.iter().collect();
+    mesh.evaluate_bone_transforms(&anim_refs, &times)
+        .unwrap_or_default()
 }
 
 /// Decompose a TRS model matrix back into `Transform { position, rotation,
