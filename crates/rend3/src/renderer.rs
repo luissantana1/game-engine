@@ -2072,6 +2072,15 @@ impl Renderer {
         Ok(())
     }
 
+    #[allow(dead_code)]
+    unsafe fn destroy_command_pools(&mut self, device: &Device) {
+        for &pool in &self.command_pools {
+            device.destroy_command_pool(pool, None);
+        }
+        self.command_pools.clear();
+        self.secondary_command_buffers.clear();
+    }
+
     unsafe fn create_sync_objects(&mut self) -> Result<(), RenderError> {
         let device = self.device.as_ref().unwrap();
         let sem_info = vk::SemaphoreCreateInfo::builder();
