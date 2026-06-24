@@ -3620,6 +3620,13 @@ impl Renderer {
                 eprintln!("WARN: reinit failed at create_timestamp_pool: {e:?}");
                 return false;
             }
+            // Phase 5 (skeletal): bone matrix SSBO + descriptor set
+            // must be recreated after device loss, otherwise
+            // update_bone_ssbo / bind_bone_descriptor use stale handles.
+            if let Err(e) = self.create_bone_resources(&instance) {
+                eprintln!("WARN: reinit failed at create_bone_resources: {e:?}");
+                return false;
+            }
 
             // Mark the device as alive and clear the retry counter.
             self.is_device_alive = true;
