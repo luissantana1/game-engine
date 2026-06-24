@@ -2792,7 +2792,7 @@ impl Renderer {
                 .descriptor_count(1),
             vk::DescriptorPoolSize::builder()
                 .type_(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(2),
+                .descriptor_count(3), // light_index + light_count + bone SSBO
         ];
         let info = vk::DescriptorPoolCreateInfo::builder()
             .pool_sizes(pool_sizes)
