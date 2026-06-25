@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::str::FromStr;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use rend3::gui::ImGuiOverlay;
@@ -110,6 +111,17 @@ struct App {
     /// that take longer than 5 seconds (the engine is stuck).
     /// `None` means the frame hasn't started yet.
     frame_start: Option<Instant>,
+    /// Timestamp of the last `RedrawRequested`. The monitor thread
+    /// (spawned in `App::new`) reads this to detect when the main
+    /// thread is stuck (e.g., blocked in a Vulkan call that ignores
+    /// timeouts on Intel Iris Xe). If the timestamp hasn't been
+    /// updated for >3 seconds, the monitor thread calls
+    /// `std::process::exit(0)` to hard-exit the process.
+    ///
+    /// This is necessary because the in-process watchdog (in
+    /// `RedrawRequested`) is on the same call stack as the blocking
+    /// call - it can't fire while the main thread is blocked.
+    last_activity: Arc<RwLock<Instant>>,
     /// Tracks whether `gui.new_frame()` was called without a matching
     /// `gui.end_frame()`. If true at the start of a frame, the
     /// previous frame's end_frame was skipped (e.g., because
@@ -144,6 +156,7 @@ impl App {
             pause_rendering: false,
             closing: false,
             frame_start: None,
+            last_activity: Arc::new(RwLock::new(Instant::now())),
             gui_frame_active: false,
             last_gpu_time_ms: 0.0,
             last_gpu_time_supported: false,
@@ -607,6 +620,12 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 // Record the frame start time for the watchdog.
                 self.frame_start = Some(Instant::now());
+                // Update the last activity timestamp for the
+                // monitor thread. If the main thread is blocked
+                // in a Vulkan call (which can happen on Intel Iris
+                // Xe), this timestamp won't be updated, and the
+                // monitor thread will hard-exit the process.
+                *self.last_activity.write().unwrap() = Instant::now();
 
                 // If the X button was pressed, do all cleanup here
                 // (with per-operation catch_unwind) before exiting.
@@ -647,7 +666,6 @@ impl ApplicationHandler for App {
                 // handler) avoids a race with the frame loop on
                 // Intel GPUs that was causing `device_wait_idle` to
                 // fail with DEVICE_LOST.
-                eprintln!("[frame] deferred resize");
                 if self.pending_resize
                     && let (Some(renderer), Some(window)) = (&self.renderer, &self.window)
                     && self
@@ -704,7 +722,6 @@ impl ApplicationHandler for App {
                 if self.gui_frame_active
                     && let Some(ref mut gui) = self.gui
                 {
-                    eprintln!("[frame] end stale ImGui frame");
                     eprintln!("WARN: ImGui frame wasn't ended cleanly, ending it now");
                     gui.end_frame();
                     self.gui_frame_active = false;
@@ -825,7 +842,6 @@ impl ApplicationHandler for App {
                 // everything is fine" step: probe the swapchain
                 // with a real acquire_next_image_khr. Only resume
                 // once that returns a valid image index.
-                eprintln!("[frame] pause check");
                 if self.pause_rendering {
                     let verified = self
                         .renderer
@@ -863,7 +879,6 @@ impl ApplicationHandler for App {
                             Vec::new()
                         };
                         if !bone_matrices.is_empty() {
-                            eprintln!("[frame] update bone ssbo");
                             r.update_bone_ssbo(&bone_matrices);
                         }
 
@@ -877,7 +892,6 @@ impl ApplicationHandler for App {
                         // NewFrame, so skipping end_frame aborts
                         // the process.
                         self.gui_frame_active = true;
-                        eprintln!("[frame] gui.new_frame");
                         let ui = gui.new_frame(window);
                         ui.window("Debug Info")
                             .size([320.0, 260.0], imgui::Condition::FirstUseEver)
@@ -971,7 +985,6 @@ impl ApplicationHandler for App {
                         // panic is caught, logged, and the frame
                         // is skipped. The engine continues running
                         // instead of exiting with code 1.
-                        eprintln!("[frame] render_frame");
                         let frame_result = match std::panic::catch_unwind(
                             std::panic::AssertUnwindSafe(|| {
                                 r.render_frame(window, &scene, &camera, self.gui.as_mut())
@@ -1003,7 +1016,6 @@ impl ApplicationHandler for App {
                 if self.gui_frame_active
                     && let Some(ref mut gui) = self.gui
                 {
-                    eprintln!("[frame] gui.end_frame");
                     gui.end_frame();
                     self.gui_frame_active = false;
                 }
@@ -1125,6 +1137,35 @@ fn main() {
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App::new(args);
+
+    // Spawn a monitor thread that watches the main thread's
+    // activity. If the main thread doesn't update the timestamp
+    // for >3 seconds, the monitor thread calls std::process::exit(0)
+    // to hard-exit the process. This is needed because the
+    // in-process watchdog (in RedrawRequested) is on the same
+    // call stack as any blocking Vulkan call - it can't fire while
+    // the main thread is blocked.
+    //
+    // The Intel Iris Xe driver ignores Vulkan timeouts, so
+    // acquire_next_image_khr and wait_for_fences can block
+    // indefinitely on a broken device. The monitor thread is the
+    // only reliable safety net for this driver bug.
+    let monitor_last_activity = app.last_activity.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let elapsed = monitor_last_activity
+                .read()
+                .map(|t| t.elapsed())
+                .unwrap_or_else(|_| std::time::Duration::from_secs(0));
+            if elapsed > std::time::Duration::from_secs(3) {
+                eprintln!(
+                    "WARN: main thread appears stuck ({elapsed:?} since last activity), hard exit."
+                );
+                std::process::exit(0);
+            }
+        }
+    });
     // Wrap the entire event loop in catch_unwind. Any panic from
     // anywhere in the main loop (event handlers, frame body,
     // shutdown, Drop chain) is caught here. The PANIC hook
