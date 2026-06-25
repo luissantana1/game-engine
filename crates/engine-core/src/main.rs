@@ -486,6 +486,20 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                // If the renderer has hit the fatal-failure threshold
+                // (too many device-lost cycles), exit cleanly instead
+                // of spinning forever. This is set by the renderer
+                // after REINIT_FATAL_THRESHOLD successful reinits.
+                if let Some(ref renderer) = self.renderer
+                    && renderer.borrow().is_fatal_failure()
+                {
+                    eprintln!(
+                        "FATAL: engine exiting due to too many device-lost cycles. Please restart."
+                    );
+                    event_loop.exit();
+                    return;
+                }
+
                 // Process deferred resize from the WindowEvent::Resized
                 // handler. Doing it here (rather than in the event
                 // handler) avoids a race with the frame loop on
