@@ -2447,7 +2447,9 @@ impl Renderer {
     unsafe fn create_pipeline_cache(&mut self) -> Result<(), RenderError> {
         let device = self.device.as_ref().unwrap();
         let info = vk::PipelineCacheCreateInfo::builder();
-        self.pipeline_cache = device.create_pipeline_cache(&info, None).unwrap();
+        self.pipeline_cache = device
+            .create_pipeline_cache(&info, None)
+            .map_err(|e| RenderError::InitFailed(format!("create_pipeline_cache: {e}")))?;
         Ok(())
     }
 
@@ -2807,7 +2809,15 @@ impl Renderer {
         let info = vk::DescriptorSetAllocateInfo::builder()
             .descriptor_pool(self.descriptor_pool)
             .set_layouts(&layouts);
-        self.descriptor_set = device.allocate_descriptor_sets(&info).unwrap()[0];
+        let sets = device
+            .allocate_descriptor_sets(&info)
+            .map_err(|e| RenderError::InitFailed(format!("allocate_descriptor_sets: {e}")))?;
+        if sets.is_empty() {
+            return Err(RenderError::InitFailed(
+                "allocate_descriptor_sets returned empty".to_string(),
+            ));
+        }
+        self.descriptor_set = sets[0];
         self.write_descriptor_set()?;
         Ok(())
     }
