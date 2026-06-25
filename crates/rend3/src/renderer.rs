@@ -228,6 +228,14 @@ pub struct Renderer {
     /// touch the swapchain (driver bug: first acquire after device
     /// reinit can return DEVICE_LOST).
     skip_next_acquire: bool,
+    /// When true, `render_frame` returns early with an empty
+    /// FrameResult, skipping the entire render including the
+    /// blocking Vulkan calls (`acquire_next_image_khr`,
+    /// `wait_for_fences`). Set after a successful reinit because
+    /// the first render on a fresh Intel Iris Xe device blocks
+    /// for several seconds (the driver is internally in a bad
+    /// state). The second render is stable.
+    skip_next_render: bool,
     /// Count of successful reinit attempts since startup. Incremented
     /// after each successful reinit. Used to detect the
     /// "infinite device-lost cycle" pattern on Intel Iris Xe (where
@@ -291,6 +299,7 @@ impl Renderer {
             is_device_alive: true,
             device_lost_retry_frames: 0,
             skip_next_acquire: false,
+            skip_next_render: false,
             reinit_attempt_count: 0,
             is_fatal_failure: false,
             bone_descriptor_set_layout: vk::DescriptorSetLayout::null(),
@@ -464,6 +473,20 @@ impl Renderer {
         // Fatal failure: too many device-lost cycles. Skip all GPU
         // work; the main loop polls is_fatal_failure() and exits.
         if self.is_fatal_failure {
+            return FrameResult {
+                gpu_time_us: 0,
+                triangles_drawn: 0,
+                draw_calls: 0,
+            };
+        }
+
+        // Skip the first render after a reinit. The first
+        // acquire_next_image_khr / wait_for_fences on a fresh
+        // Intel Iris Xe device blocks for several seconds
+        // (driver is internally in a bad state). The second
+        // render is stable.
+        if self.skip_next_render {
+            self.skip_next_render = false;
             return FrameResult {
                 gpu_time_us: 0,
                 triangles_drawn: 0,
@@ -3841,6 +3864,12 @@ impl Renderer {
                 self.is_fatal_failure = true;
                 return false;
             }
+
+            // Skip the first render after a successful reinit.
+            // The first acquire_next_image_khr / wait_for_fences
+            // after a fresh Intel Iris Xe device blocks for
+            // several seconds. The second render is stable.
+            self.skip_next_render = true;
 
             eprintln!("INFO: device reinit succeeded");
             true
