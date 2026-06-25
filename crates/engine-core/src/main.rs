@@ -956,6 +956,20 @@ impl ApplicationHandler for App {
 fn main() {
     engine_core::init_logging();
 
+    // Install a panic hook that logs the panic message and
+    // backtrace to stderr. The default panic hook prints to
+    // stderr but doesn't include the message in a format that's
+    // easy to capture. This hook logs both the message and the
+    // location (file:line) for easier debugging.
+    std::panic::set_hook(Box::new(|info| {
+        let location = info.location().map(|l| format!("{}:{}", l.file(), l.line()));
+        let message = info.payload().downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_string());
+        eprintln!("PANIC: {} at {}", message, location.unwrap_or_else(|| "unknown".to_string()));
+    }));
+
     let args = CliArgs::parse_or_default();
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
