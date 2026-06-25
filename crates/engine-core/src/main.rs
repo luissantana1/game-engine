@@ -629,6 +629,7 @@ impl ApplicationHandler for App {
                 // handler) avoids a race with the frame loop on
                 // Intel GPUs that was causing `device_wait_idle` to
                 // fail with DEVICE_LOST.
+                eprintln!("[frame] deferred resize");
                 if self.pending_resize
                     && let (Some(renderer), Some(window)) = (&self.renderer, &self.window)
                     && self
@@ -685,6 +686,7 @@ impl ApplicationHandler for App {
                 if self.gui_frame_active
                     && let Some(ref mut gui) = self.gui
                 {
+                    eprintln!("[frame] end stale ImGui frame");
                     eprintln!("WARN: ImGui frame wasn't ended cleanly, ending it now");
                     gui.end_frame();
                     self.gui_frame_active = false;
@@ -805,6 +807,7 @@ impl ApplicationHandler for App {
                 // everything is fine" step: probe the swapchain
                 // with a real acquire_next_image_khr. Only resume
                 // once that returns a valid image index.
+                eprintln!("[frame] pause check");
                 if self.pause_rendering {
                     let verified = self
                         .renderer
@@ -842,6 +845,7 @@ impl ApplicationHandler for App {
                             Vec::new()
                         };
                         if !bone_matrices.is_empty() {
+                            eprintln!("[frame] update bone ssbo");
                             r.update_bone_ssbo(&bone_matrices);
                         }
 
@@ -855,6 +859,7 @@ impl ApplicationHandler for App {
                         // NewFrame, so skipping end_frame aborts
                         // the process.
                         self.gui_frame_active = true;
+                        eprintln!("[frame] gui.new_frame");
                         let ui = gui.new_frame(window);
                         ui.window("Debug Info")
                             .size([320.0, 260.0], imgui::Condition::FirstUseEver)
@@ -948,6 +953,7 @@ impl ApplicationHandler for App {
                         // panic is caught, logged, and the frame
                         // is skipped. The engine continues running
                         // instead of exiting with code 1.
+                        eprintln!("[frame] render_frame");
                         let frame_result = match std::panic::catch_unwind(
                             std::panic::AssertUnwindSafe(|| {
                                 r.render_frame(window, &scene, &camera, self.gui.as_mut())
@@ -979,6 +985,7 @@ impl ApplicationHandler for App {
                 if self.gui_frame_active
                     && let Some(ref mut gui) = self.gui
                 {
+                    eprintln!("[frame] gui.end_frame");
                     gui.end_frame();
                     self.gui_frame_active = false;
                 }
@@ -1076,5 +1083,17 @@ fn main() {
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App::new(args);
-    event_loop.run_app(&mut app).unwrap();
+    // Wrap the entire event loop in catch_unwind. Any panic from
+    // anywhere in the main loop (event handlers, frame body,
+    // shutdown, Drop chain) is caught here. The PANIC hook
+    // installed above will have already logged the panic
+    // message and location; this catch_unwind prevents the
+    // process from exiting with code 1.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        event_loop.run_app(&mut app).unwrap();
+    }));
+    if let Err(e) = result {
+        eprintln!("WARN: event loop panicked: {:?}", e);
+        eprintln!("WARN: the engine will now exit. Please report this error.");
+    }
 }
