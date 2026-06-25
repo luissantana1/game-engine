@@ -3522,6 +3522,53 @@ impl Renderer {
         self.is_device_alive
     }
 
+    /// Lightweight "is the swapchain stable?" probe used by the
+    /// engine's pause-rendering flow. Tries a real
+    /// `acquire_next_image_khr` call (the same one `render_frame`
+    /// would do) and returns true if it succeeds with a valid
+    /// image index. This is the "start again when everything is
+    /// fine" verification: after a resize-triggered reinit, the
+    /// engine stays paused until this method confirms the
+    /// swapchain is actually usable.
+    ///
+    /// Returns `false` if the device is lost, the swapchain is
+    /// out of date, or the acquire fails for any reason. The
+    /// caller should keep the engine paused and try again next
+    /// frame.
+    pub fn verify_swapchain(&mut self, _window: &Window) -> bool {
+        if !self.is_device_alive {
+            return false;
+        }
+        let device = match self.device.as_ref() {
+            Some(d) => d.clone(),
+            None => return false,
+        };
+        unsafe {
+            // Wait for the in-flight fence first, otherwise
+            // acquire_next_image_khr may signal a still-in-use
+            // semaphore.
+            let in_flight_fence = self.in_flight_fences[self.current_frame];
+            if device
+                .wait_for_fences(&[in_flight_fence], true, u64::MAX)
+                .is_err()
+            {
+                return false;
+            }
+            match device.acquire_next_image_khr(
+                self.swapchain,
+                u64::MAX,
+                self.image_available_semaphores[self.current_frame],
+                vk::Fence::null(),
+            ) {
+                Ok((_idx, _suboptimal)) => {
+                    // Success! The swapchain is stable.
+                    true
+                }
+                Err(_) => false,
+            }
+        }
+    }
+
     /// Returns true when the renderer has given up on the device
     /// after too many consecutive device-lost reinits (Intel Iris Xe
     /// F11/[] fullscreen cycle). The main loop polls this and calls

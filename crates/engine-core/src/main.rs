@@ -89,6 +89,15 @@ struct App {
     /// recreation races the animation and Intel's `device_wait_idle`
     /// returns DEVICE_LOST.
     resize_deadline: Option<Instant>,
+    /// When true, `render_frame` is skipped and no GPU work is done.
+    /// Set by the maximize/resize path so the engine pauses while
+    /// the deferred resize handler triggers a full reinit. Cleared
+    /// by the deferred handler after the reinit succeeds AND the
+    /// next acquire_next_image_khr returns a real image (i.e., the
+    /// swapchain is stable and "everything is fine"). This is the
+    /// user-requested "pause, recalculate, start again when
+    /// everything is fine" flow.
+    pause_rendering: bool,
     /// Tracks whether `gui.new_frame()` was called without a matching
     /// `gui.end_frame()`. If true at the start of a frame, the
     /// previous frame's end_frame was skipped (e.g., because
@@ -120,6 +129,7 @@ impl App {
             last_frame_instant: None,
             pending_resize: true, // initial creation needs resize
             resize_deadline: Some(Instant::now()), // process immediately on first frame
+            pause_rendering: false,
             gui_frame_active: false,
             last_gpu_time_ms: 0.0,
             last_gpu_time_supported: false,
@@ -505,11 +515,12 @@ impl ApplicationHandler for App {
                     let new_size = (window.inner_size().width, window.inner_size().height);
                     if self.last_swapchain_size != Some(new_size) {
                         eprintln!(
-                            "[resize] WindowEvent::Resized: new size = {}x{}, debouncing {}ms",
+                            "[resize] WindowEvent::Resized: new size = {}x{}, debouncing {}ms, pausing",
                             new_size.0, new_size.1, RESIZE_DEBOUNCE_MS
                         );
                         self.last_swapchain_size = Some(new_size);
                         self.pending_resize = true;
+                        self.pause_rendering = true;
                         self.resize_deadline =
                             Some(Instant::now() + Duration::from_millis(RESIZE_DEBOUNCE_MS));
                     }
@@ -545,11 +556,40 @@ impl ApplicationHandler for App {
                     self.resize_deadline = None;
                     let size = (window.inner_size().width, window.inner_size().height);
                     eprintln!(
-                        "[resize] calling recreate_swapchain with size = {}x{}",
-                        size.0, size.1
+                        "[resize] recalculating swapchain for size = {}x{} (device_alive={})",
+                        size.0,
+                        size.1,
+                        renderer.borrow().is_device_alive()
                     );
-                    if let Err(e) = renderer.borrow_mut().recreate_swapchain(window) {
-                        eprintln!("WARN: deferred recreate_swapchain failed: {e}");
+                    let mut r = renderer.borrow_mut();
+                    // Try the soft path first: just recreate the
+                    // swapchain at the new size. If the device is
+                    // already lost (Intel driver race), fall back to
+                    // the full device reinit. This is the
+                    // user-requested "recalculate" step: don't wait
+                    // for the device-lost cycle to trigger, do it
+                    // proactively right when the resize settles.
+                    match r.recreate_swapchain(window) {
+                        Ok(()) => {
+                            eprintln!("[resize] recreate_swapchain OK; unpausing");
+                            self.pause_rendering = false;
+                        }
+                        Err(_e) => {
+                            eprintln!(
+                                "[resize] recreate_swapchain failed; running full reinit"
+                            );
+                            if r.reinit_after_device_lost(window) {
+                                eprintln!("[resize] full reinit OK; keeping paused for verification");
+                                // Keep pause_rendering = true. The
+                                // next render_frame will do a
+                                // verification acquire; if it
+                                // succeeds, pause_rendering is
+                                // cleared there ("start again when
+                                // everything is fine").
+                            } else {
+                                eprintln!("[resize] full reinit FAILED; keeping paused");
+                            }
+                        }
                     }
                 }
 
@@ -676,6 +716,30 @@ impl ApplicationHandler for App {
                     .as_ref()
                     .map(|r| r.borrow().is_device_alive())
                     .unwrap_or(true);
+
+                // Pause rendering while the deferred resize
+                // handler is recalculating. The "start again when
+                // everything is fine" step: probe the swapchain
+                // with a real acquire_next_image_khr. Only resume
+                // once that returns a valid image index.
+                if self.pause_rendering {
+                    let verified = self
+                        .renderer
+                        .as_ref()
+                        .zip(self.window.as_ref())
+                        .map(|(r, w)| r.borrow_mut().verify_swapchain(w))
+                        .unwrap_or(false);
+                    if verified {
+                        eprintln!("[pause] verify_swapchain OK; resuming rendering");
+                        self.pause_rendering = false;
+                        // fall through to render this frame
+                    } else {
+                        if let Some(window) = &self.window {
+                            window.request_redraw();
+                        }
+                        return;
+                    }
+                }
 
                     if let Some(ref renderer) = self.renderer {
                         let mut r = renderer.borrow_mut();
