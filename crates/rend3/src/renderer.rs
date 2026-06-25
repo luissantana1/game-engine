@@ -3535,8 +3535,21 @@ impl Renderer {
     /// out of date, or the acquire fails for any reason. The
     /// caller should keep the engine paused and try again next
     /// frame.
-    pub fn verify_swapchain(&mut self, _window: &Window) -> bool {
+    pub fn verify_swapchain(&mut self, window: &Window) -> bool {
         if !self.is_device_alive {
+            return false;
+        }
+        // The swapchain must match the current window size. If the
+        // window was resized but the deferred handler hasn't yet
+        // recalculated the swapchain (debounce in flight), this
+        // returns false so the engine stays paused. Without this
+        // check, verify_swapchain would pass with a stale
+        // swapchain at the old size, the engine would resume, and
+        // the next frame's acquire would fail with DEVICE_LOST.
+        let inner = window.inner_size();
+        if self.swapchain_extent.width != inner.width
+            || self.swapchain_extent.height != inner.height
+        {
             return false;
         }
         let device = match self.device.as_ref() {
