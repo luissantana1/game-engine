@@ -3505,7 +3505,13 @@ impl Renderer {
     }
 
     pub unsafe fn destroy_imgui_overlay(&self, gui: &mut crate::gui::ImGuiOverlay) {
-        gui.cleanup(self.device.as_ref().unwrap());
+        // Best-effort cleanup. If the device is already gone (e.g.,
+        // Drop ran first, or DEVICE_LOST prevented init), don't
+        // panic - just leak the ImGui resources. A clean shutdown
+        // is more important than a clean error message.
+        if let Some(device) = self.device.as_ref() {
+            gui.cleanup(device);
+        }
     }
 
     /// Returns whether GPU timestamp queries are supported and active.

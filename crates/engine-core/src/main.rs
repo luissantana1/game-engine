@@ -931,12 +931,21 @@ impl ApplicationHandler for App {
         if let Some(ref mut client) = self.net_client {
             client.disconnect();
         }
-        if let Some(ref renderer) = self.renderer {
-            let r = renderer.borrow();
-            if let Some(ref mut gui) = self.gui {
-                unsafe {
-                    r.destroy_imgui_overlay(gui);
-                }
+        if let Some(ref renderer) = self.renderer
+            && let Some(ref mut gui) = self.gui
+        {
+            // Best-effort cleanup on shutdown. If the ImGui
+            // cleanup panics (e.g., because the device is in a
+            // bad state after a DEVICE_LOST), catch it and
+            // log a warning. A clean exit code 0 is more
+            // important than a clean error message on
+            // shutdown.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let r = renderer.borrow();
+                unsafe { r.destroy_imgui_overlay(gui); }
+            }));
+            if let Err(e) = result {
+                eprintln!("WARN: ImGui cleanup panicked on shutdown: {:?}", e);
             }
         }
         self.renderer.take();
