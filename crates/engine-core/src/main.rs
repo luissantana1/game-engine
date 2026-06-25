@@ -105,6 +105,11 @@ struct App {
     /// which would trigger the `Drop` chain with a potentially
     /// bad device, causing exit code 1.
     closing: bool,
+    /// Set at the start of each `RedrawRequested`. The watchdog
+    /// at the end of the handler checks this to detect frames
+    /// that take longer than 5 seconds (the engine is stuck).
+    /// `None` means the frame hasn't started yet.
+    frame_start: Option<Instant>,
     /// Tracks whether `gui.new_frame()` was called without a matching
     /// `gui.end_frame()`. If true at the start of a frame, the
     /// previous frame's end_frame was skipped (e.g., because
@@ -138,6 +143,7 @@ impl App {
             resize_deadline: Some(Instant::now()), // process immediately on first frame
             pause_rendering: false,
             closing: false,
+            frame_start: None,
             gui_frame_active: false,
             last_gpu_time_ms: 0.0,
             last_gpu_time_supported: false,
@@ -599,6 +605,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                // Record the frame start time for the watchdog.
+                self.frame_start = Some(Instant::now());
+
                 // If the X button was pressed, do all cleanup here
                 // (with per-operation catch_unwind) before exiting.
                 // This avoids the immediate event_loop.exit() which
@@ -991,6 +1000,22 @@ impl ApplicationHandler for App {
                 }
                 if let Some(window) = &self.window {
                     window.request_redraw();
+                }
+
+                // Watchdog: if the frame took longer than 5
+                // seconds, the engine is stuck (probably a
+                // blocking Vulkan call on a bad device). Force
+                // a clean exit instead of hanging forever. The
+                // catch_unwind around run_app will catch any
+                // panic from this exit.
+                if self.frame_start
+                    .map(|s| s.elapsed() > Duration::from_secs(5))
+                    .unwrap_or(false)
+                {
+                    eprintln!(
+                        "WARN: frame took >5s, engine is stuck. Forcing exit."
+                    );
+                    event_loop.exit();
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
