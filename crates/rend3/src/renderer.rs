@@ -511,13 +511,23 @@ impl Renderer {
         unsafe {
             let in_flight_fence = self.in_flight_fences[self.current_frame];
 
-            if let Err(e) = device.wait_for_fences(&[in_flight_fence], true, u64::MAX) {
+            // 1 second timeout. u64::MAX can block indefinitely
+            // on a bad GPU if a fence never signals.
+            let fence_start = std::time::Instant::now();
+            if let Err(e) = device.wait_for_fences(&[in_flight_fence], true, 1_000_000_000) {
                 eprintln!("WARN: wait_for_fences failed: {e}");
                 return FrameResult {
                     gpu_time_us: 0,
                     triangles_drawn: 0,
                     draw_calls: 0,
                 };
+            }
+            let fence_elapsed = fence_start.elapsed();
+            if fence_elapsed > std::time::Duration::from_millis(100) {
+                eprintln!(
+                    "WARN: wait_for_fences took {:?} (slow GPU?)",
+                    fence_elapsed
+                );
             }
 
             // Intel Iris Xe driver bug workaround: after a successful
@@ -561,13 +571,27 @@ impl Renderer {
                 }
             }
 
+            // 1 second timeout. u64::MAX can block indefinitely
+            // on a bad GPU, making the engine hang. 1s is long
+            // enough for a real GPU (typical <1ms) and short
+            // enough to recover from a hang.
+            let acquire_start = std::time::Instant::now();
             let image_index = match device.acquire_next_image_khr(
                 self.swapchain,
-                u64::MAX,
+                1_000_000_000, // 1 second
                 self.image_available_semaphores[self.current_frame],
                 vk::Fence::null(),
             ) {
-                Ok((idx, _)) => idx as usize,
+                Ok((idx, _)) => {
+                    let elapsed = acquire_start.elapsed();
+                    if elapsed > std::time::Duration::from_millis(100) {
+                        eprintln!(
+                            "WARN: acquire_next_image_khr took {:?} (slow GPU?)",
+                            elapsed
+                        );
+                    }
+                    idx as usize
+                }
                 Err(vk::ErrorCode::OUT_OF_DATE_KHR) | Err(vk::ErrorCode::DEVICE_LOST) => {
                     eprintln!("WARN: swapchain error, recreating");
                     self.recreate_swapchain(window).ok();
@@ -578,7 +602,10 @@ impl Renderer {
                     };
                 }
                 Err(e) => {
-                    eprintln!("WARN: Unhandled swapchain error: {e}, recreating");
+                    eprintln!(
+                        "WARN: acquire_next_image_khr failed after {:?}: {e}",
+                        acquire_start.elapsed()
+                    );
                     self.recreate_swapchain(window).ok();
                     return FrameResult {
                         gpu_time_us: 0,
@@ -590,7 +617,7 @@ impl Renderer {
 
             let image_in_flight = self.images_in_flight[image_index];
             if !image_in_flight.is_null()
-                && let Err(e) = device.wait_for_fences(&[image_in_flight], true, u64::MAX)
+                && let Err(e) = device.wait_for_fences(&[image_in_flight], true, 1_000_000_000)
             {
                 eprintln!("WARN: images_in_flight wait failed: {e}");
                 return FrameResult {
@@ -3565,17 +3592,18 @@ impl Renderer {
         unsafe {
             // Wait for the in-flight fence first, otherwise
             // acquire_next_image_khr may signal a still-in-use
-            // semaphore.
+            // semaphore. 1 second timeout to prevent hangs.
             let in_flight_fence = self.in_flight_fences[self.current_frame];
             if device
-                .wait_for_fences(&[in_flight_fence], true, u64::MAX)
+                .wait_for_fences(&[in_flight_fence], true, 1_000_000_000)
                 .is_err()
             {
                 return false;
             }
+            // 1 second timeout on acquire.
             match device.acquire_next_image_khr(
                 self.swapchain,
-                u64::MAX,
+                1_000_000_000,
                 self.image_available_semaphores[self.current_frame],
                 vk::Fence::null(),
             ) {
