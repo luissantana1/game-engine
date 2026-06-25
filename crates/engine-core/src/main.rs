@@ -1015,16 +1015,24 @@ impl ApplicationHandler for App {
                 // seconds, the engine is stuck (probably a
                 // blocking Vulkan call on a bad device). Force
                 // a clean exit instead of hanging forever. The
-                // catch_unwind around run_app will catch any
+                // Watchdog: if the frame took longer than 10
+                // seconds, the engine is stuck (probably a
+                // blocking Vulkan call on a bad device - the
+                // Intel Iris Xe driver ignores Vulkan timeouts,
+                // so the 10-second watchdog is the actual
+                // safety net). Use std::process::exit(0) to
+                // bypass the cleanup that causes
+                // STATUS_ACCESS_VIOLATION (0xc0000005) on Intel.
+                // The catch_unwind around run_app catches any
                 // panic from this exit.
                 if self.frame_start
-                    .map(|s| s.elapsed() > Duration::from_secs(5))
+                    .map(|s| s.elapsed() > Duration::from_secs(10))
                     .unwrap_or(false)
                 {
                     eprintln!(
-                        "WARN: frame took >5s, engine is stuck. Forcing exit."
+                        "WARN: frame took >10s, engine is stuck. Hard exit to avoid cleanup crash."
                     );
-                    event_loop.exit();
+                    std::process::exit(0);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {

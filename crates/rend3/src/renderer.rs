@@ -511,23 +511,18 @@ impl Renderer {
         unsafe {
             let in_flight_fence = self.in_flight_fences[self.current_frame];
 
-            // 1 second timeout. u64::MAX can block indefinitely
-            // on a bad GPU if a fence never signals.
-            let fence_start = std::time::Instant::now();
-            if let Err(e) = device.wait_for_fences(&[in_flight_fence], true, 1_000_000_000) {
+            // NOTE: we previously used a 1s timeout here, but
+            // the Intel Iris Xe driver IGNORES Vulkan timeouts
+            // (acquire_next_image_khr blocked for 91 seconds
+            // despite a 1s timeout). The 10-second watchdog in
+            // the main loop is the actual safety net for hangs.
+            if let Err(e) = device.wait_for_fences(&[in_flight_fence], true, u64::MAX) {
                 eprintln!("WARN: wait_for_fences failed: {e}");
                 return FrameResult {
                     gpu_time_us: 0,
                     triangles_drawn: 0,
                     draw_calls: 0,
                 };
-            }
-            let fence_elapsed = fence_start.elapsed();
-            if fence_elapsed > std::time::Duration::from_millis(100) {
-                eprintln!(
-                    "WARN: wait_for_fences took {:?} (slow GPU?)",
-                    fence_elapsed
-                );
             }
 
             // Intel Iris Xe driver bug workaround: after a successful
@@ -571,27 +566,18 @@ impl Renderer {
                 }
             }
 
-            // 1 second timeout. u64::MAX can block indefinitely
-            // on a bad GPU, making the engine hang. 1s is long
-            // enough for a real GPU (typical <1ms) and short
-            // enough to recover from a hang.
-            let acquire_start = std::time::Instant::now();
+            // NOTE: we previously used a 1s timeout here, but
+            // the Intel Iris Xe driver IGNORES Vulkan timeouts
+            // (verified: acquire_next_image_khr blocked for 91
+            // seconds despite a 1s timeout). The 10-second
+            // watchdog in the main loop is the actual safety net.
             let image_index = match device.acquire_next_image_khr(
                 self.swapchain,
-                1_000_000_000, // 1 second
+                u64::MAX,
                 self.image_available_semaphores[self.current_frame],
                 vk::Fence::null(),
             ) {
-                Ok((idx, _)) => {
-                    let elapsed = acquire_start.elapsed();
-                    if elapsed > std::time::Duration::from_millis(100) {
-                        eprintln!(
-                            "WARN: acquire_next_image_khr took {:?} (slow GPU?)",
-                            elapsed
-                        );
-                    }
-                    idx as usize
-                }
+                Ok((idx, _)) => idx as usize,
                 Err(vk::ErrorCode::OUT_OF_DATE_KHR) | Err(vk::ErrorCode::DEVICE_LOST) => {
                     eprintln!("WARN: swapchain error, recreating");
                     self.recreate_swapchain(window).ok();
@@ -603,8 +589,7 @@ impl Renderer {
                 }
                 Err(e) => {
                     eprintln!(
-                        "WARN: acquire_next_image_khr failed after {:?}: {e}",
-                        acquire_start.elapsed()
+                        "WARN: acquire_next_image_khr failed: {e}"
                     );
                     self.recreate_swapchain(window).ok();
                     return FrameResult {
@@ -617,7 +602,7 @@ impl Renderer {
 
             let image_in_flight = self.images_in_flight[image_index];
             if !image_in_flight.is_null()
-                && let Err(e) = device.wait_for_fences(&[image_in_flight], true, 1_000_000_000)
+                && let Err(e) = device.wait_for_fences(&[image_in_flight], true, u64::MAX)
             {
                 eprintln!("WARN: images_in_flight wait failed: {e}");
                 return FrameResult {
@@ -3592,18 +3577,19 @@ impl Renderer {
         unsafe {
             // Wait for the in-flight fence first, otherwise
             // acquire_next_image_khr may signal a still-in-use
-            // semaphore. 1 second timeout to prevent hangs.
+            // semaphore. NOTE: the Intel driver IGNORES timeouts,
+            // so u64::MAX is used. The 10-second watchdog in
+            // the main loop is the actual safety net.
             let in_flight_fence = self.in_flight_fences[self.current_frame];
             if device
-                .wait_for_fences(&[in_flight_fence], true, 1_000_000_000)
+                .wait_for_fences(&[in_flight_fence], true, u64::MAX)
                 .is_err()
             {
                 return false;
             }
-            // 1 second timeout on acquire.
             match device.acquire_next_image_khr(
                 self.swapchain,
-                1_000_000_000,
+                u64::MAX,
                 self.image_available_semaphores[self.current_frame],
                 vk::Fence::null(),
             ) {
