@@ -488,7 +488,9 @@ impl ImGuiOverlay {
 
     pub unsafe fn cleanup(&mut self, device: &Device) {
         for &fb in &self.framebuffers {
-            device.destroy_framebuffer(fb, None);
+            if fb != vk::Framebuffer::null() {
+                device.destroy_framebuffer(fb, None);
+            }
         }
         self.framebuffers.clear();
         if self.pipeline != vk::Pipeline::null() {

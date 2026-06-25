@@ -3889,71 +3889,134 @@ impl Renderer {
         // invalid handles, which faults the GPU with
         // 0xc000041d (STATUS_INVALID_DEVICE_OBJECT_STATE).
         self.destroy_command_pools(device);
-        device.destroy_pipeline(self.compute_pipeline, None);
-        self.compute_pipeline = vk::Pipeline::null();
-        device.destroy_pipeline_layout(self.compute_pipeline_layout, None);
-        self.compute_pipeline_layout = vk::PipelineLayout::null();
-        device.destroy_descriptor_pool(self.descriptor_pool, None);
-        self.descriptor_pool = vk::DescriptorPool::null();
+        // All destroy_* calls below are wrapped in null checks
+        // (even though the Vulkan spec says null handles are
+        // no-ops) because the Intel Iris Xe driver is broken:
+        // destroying any resource on a lost device can trigger
+        // 0xc0000005 STATUS_ACCESS_VIOLATION. Null checks
+        // reduce the number of calls made on a broken device.
+        // The std::process::exit(0) hard exit on fatal failure
+        // is the real safety net - this just reduces the surface
+        // area for crashes.
+        if self.compute_pipeline != vk::Pipeline::null() {
+            device.destroy_pipeline(self.compute_pipeline, None);
+            self.compute_pipeline = vk::Pipeline::null();
+        }
+        if self.compute_pipeline_layout != vk::PipelineLayout::null() {
+            device.destroy_pipeline_layout(self.compute_pipeline_layout, None);
+            self.compute_pipeline_layout = vk::PipelineLayout::null();
+        }
+        if self.descriptor_pool != vk::DescriptorPool::null() {
+            device.destroy_descriptor_pool(self.descriptor_pool, None);
+            self.descriptor_pool = vk::DescriptorPool::null();
+        }
         // The descriptor pool owns both descriptor sets (set 0 and
         // the bone set). Nulling the bone_descriptor_set field here
         // is the documentation that the set is gone; the actual
         // destruction happened inside the pool destroy above.
         self.bone_descriptor_set = vk::DescriptorSet::null();
-        device.destroy_buffer(self.scene_uniform_buffer, None);
-        device.destroy_buffer(self.bone_ssbo, None);
-        self.scene_uniform_buffer = vk::Buffer::null();
-        self.bone_ssbo = vk::Buffer::null();
-        device.free_memory(self.scene_uniform_memory, None);
-        device.free_memory(self.bone_ssbo_memory, None);
-        self.scene_uniform_memory = vk::DeviceMemory::null();
-        self.bone_ssbo_memory = vk::DeviceMemory::null();
+        if self.scene_uniform_buffer != vk::Buffer::null() {
+            device.destroy_buffer(self.scene_uniform_buffer, None);
+            self.scene_uniform_buffer = vk::Buffer::null();
+        }
+        if self.bone_ssbo != vk::Buffer::null() {
+            device.destroy_buffer(self.bone_ssbo, None);
+            self.bone_ssbo = vk::Buffer::null();
+        }
+        if self.scene_uniform_memory != vk::DeviceMemory::null() {
+            device.free_memory(self.scene_uniform_memory, None);
+            self.scene_uniform_memory = vk::DeviceMemory::null();
+        }
+        if self.bone_ssbo_memory != vk::DeviceMemory::null() {
+            device.free_memory(self.bone_ssbo_memory, None);
+            self.bone_ssbo_memory = vk::DeviceMemory::null();
+        }
         // Mapped pointers are only valid for the lifetime of the
         // device. Reset to null so any accidental use after cleanup
         // hits the null check in update_bone_ssbo instead of
         // touching freed memory.
         self.bone_ssbo_mapped = std::ptr::null_mut();
         self.bone_count = 0;
-        device.destroy_descriptor_set_layout(self.descriptor_set_layout, None);
-        self.descriptor_set_layout = vk::DescriptorSetLayout::null();
-        device.destroy_sampler(self.shadow_sampler, None);
-        self.shadow_sampler = vk::Sampler::null();
-        device.destroy_sampler(self.texture_sampler, None);
-        self.texture_sampler = vk::Sampler::null();
-        device.destroy_image_view(self.shadow_map_view, None);
-        self.shadow_map_view = vk::ImageView::null();
-        device.destroy_image(self.shadow_map_image, None);
-        self.shadow_map_image = vk::Image::null();
-        device.free_memory(self.shadow_map_memory, None);
-        self.shadow_map_memory = vk::DeviceMemory::null();
-        device.destroy_framebuffer(self.shadow_framebuffer, None);
-        self.shadow_framebuffer = vk::Framebuffer::null();
-        device.destroy_pipeline(self.shadow_pipeline, None);
-        self.shadow_pipeline = vk::Pipeline::null();
-        device.destroy_pipeline_layout(self.shadow_pipeline_layout, None);
-        self.shadow_pipeline_layout = vk::PipelineLayout::null();
-        device.destroy_render_pass(self.shadow_render_pass, None);
-        self.shadow_render_pass = vk::RenderPass::null();
+        if self.descriptor_set_layout != vk::DescriptorSetLayout::null() {
+            device.destroy_descriptor_set_layout(self.descriptor_set_layout, None);
+            self.descriptor_set_layout = vk::DescriptorSetLayout::null();
+        }
+        if self.shadow_sampler != vk::Sampler::null() {
+            device.destroy_sampler(self.shadow_sampler, None);
+            self.shadow_sampler = vk::Sampler::null();
+        }
+        if self.texture_sampler != vk::Sampler::null() {
+            device.destroy_sampler(self.texture_sampler, None);
+            self.texture_sampler = vk::Sampler::null();
+        }
+        if self.shadow_map_view != vk::ImageView::null() {
+            device.destroy_image_view(self.shadow_map_view, None);
+            self.shadow_map_view = vk::ImageView::null();
+        }
+        if self.shadow_map_image != vk::Image::null() {
+            device.destroy_image(self.shadow_map_image, None);
+            self.shadow_map_image = vk::Image::null();
+        }
+        if self.shadow_map_memory != vk::DeviceMemory::null() {
+            device.free_memory(self.shadow_map_memory, None);
+            self.shadow_map_memory = vk::DeviceMemory::null();
+        }
+        if self.shadow_framebuffer != vk::Framebuffer::null() {
+            device.destroy_framebuffer(self.shadow_framebuffer, None);
+            self.shadow_framebuffer = vk::Framebuffer::null();
+        }
+        if self.shadow_pipeline != vk::Pipeline::null() {
+            device.destroy_pipeline(self.shadow_pipeline, None);
+            self.shadow_pipeline = vk::Pipeline::null();
+        }
+        if self.shadow_pipeline_layout != vk::PipelineLayout::null() {
+            device.destroy_pipeline_layout(self.shadow_pipeline_layout, None);
+            self.shadow_pipeline_layout = vk::PipelineLayout::null();
+        }
+        if self.shadow_render_pass != vk::RenderPass::null() {
+            device.destroy_render_pass(self.shadow_render_pass, None);
+            self.shadow_render_pass = vk::RenderPass::null();
+        }
 
         for (_, mesh) in self.mesh_cache.drain() {
-            device.destroy_buffer(mesh.index_buffer, None);
-            device.free_memory(mesh.index_memory, None);
-            device.destroy_buffer(mesh.vertex_buffer, None);
-            device.free_memory(mesh.vertex_memory, None);
+            if mesh.index_buffer != vk::Buffer::null() {
+                device.destroy_buffer(mesh.index_buffer, None);
+            }
+            if mesh.index_memory != vk::DeviceMemory::null() {
+                device.free_memory(mesh.index_memory, None);
+            }
+            if mesh.vertex_buffer != vk::Buffer::null() {
+                device.destroy_buffer(mesh.vertex_buffer, None);
+            }
+            if mesh.vertex_memory != vk::DeviceMemory::null() {
+                device.free_memory(mesh.vertex_memory, None);
+            }
         }
 
         for (_, tex) in self.texture_cache.drain() {
-            device.destroy_image_view(tex.view, None);
-            device.destroy_image(tex.image, None);
-            device.free_memory(tex.memory, None);
+            if tex.view != vk::ImageView::null() {
+                device.destroy_image_view(tex.view, None);
+            }
+            if tex.image != vk::Image::null() {
+                device.destroy_image(tex.image, None);
+            }
+            if tex.memory != vk::DeviceMemory::null() {
+                device.free_memory(tex.memory, None);
+            }
         }
 
-        device.destroy_image_view(self.depth_image_view, None);
-        self.depth_image_view = vk::ImageView::null();
-        device.destroy_image(self.depth_image, None);
-        self.depth_image = vk::Image::null();
-        device.free_memory(self.depth_image_memory, None);
-        self.depth_image_memory = vk::DeviceMemory::null();
+        if self.depth_image_view != vk::ImageView::null() {
+            device.destroy_image_view(self.depth_image_view, None);
+            self.depth_image_view = vk::ImageView::null();
+        }
+        if self.depth_image != vk::Image::null() {
+            device.destroy_image(self.depth_image, None);
+            self.depth_image = vk::Image::null();
+        }
+        if self.depth_image_memory != vk::DeviceMemory::null() {
+            device.free_memory(self.depth_image_memory, None);
+            self.depth_image_memory = vk::DeviceMemory::null();
+        }
 
         if self.msaa_color_image_view != vk::ImageView::null() {
             device.destroy_image_view(self.msaa_color_image_view, None);
@@ -3969,46 +4032,70 @@ impl Renderer {
         }
 
         for i in 0..MAX_FRAMES_IN_FLIGHT {
-            device.destroy_fence(self.in_flight_fences[i], None);
-            self.in_flight_fences[i] = vk::Fence::null();
-            device.destroy_semaphore(self.render_finished_semaphores[i], None);
-            self.render_finished_semaphores[i] = vk::Semaphore::null();
-            device.destroy_semaphore(self.image_available_semaphores[i], None);
-            self.image_available_semaphores[i] = vk::Semaphore::null();
+            if self.in_flight_fences[i] != vk::Fence::null() {
+                device.destroy_fence(self.in_flight_fences[i], None);
+                self.in_flight_fences[i] = vk::Fence::null();
+            }
+            if self.render_finished_semaphores[i] != vk::Semaphore::null() {
+                device.destroy_semaphore(self.render_finished_semaphores[i], None);
+                self.render_finished_semaphores[i] = vk::Semaphore::null();
+            }
+            if self.image_available_semaphores[i] != vk::Semaphore::null() {
+                device.destroy_semaphore(self.image_available_semaphores[i], None);
+                self.image_available_semaphores[i] = vk::Semaphore::null();
+            }
         }
 
-        device.destroy_pipeline_cache(self.pipeline_cache, None);
-        self.pipeline_cache = vk::PipelineCache::null();
+        if self.pipeline_cache != vk::PipelineCache::null() {
+            device.destroy_pipeline_cache(self.pipeline_cache, None);
+            self.pipeline_cache = vk::PipelineCache::null();
+        }
 
-        device.destroy_command_pool(self.command_pool, None);
-        self.command_pool = vk::CommandPool::null();
+        if self.command_pool != vk::CommandPool::null() {
+            device.destroy_command_pool(self.command_pool, None);
+            self.command_pool = vk::CommandPool::null();
+        }
 
         for &fb in &self.framebuffers {
-            device.destroy_framebuffer(fb, None);
+            if fb != vk::Framebuffer::null() {
+                device.destroy_framebuffer(fb, None);
+            }
         }
         self.framebuffers.clear();
 
-        device.destroy_pipeline(self.pipeline, None);
-        self.pipeline = vk::Pipeline::null();
-        device.destroy_pipeline_layout(self.pipeline_layout, None);
-        self.pipeline_layout = vk::PipelineLayout::null();
+        if self.pipeline != vk::Pipeline::null() {
+            device.destroy_pipeline(self.pipeline, None);
+            self.pipeline = vk::Pipeline::null();
+        }
+        if self.pipeline_layout != vk::PipelineLayout::null() {
+            device.destroy_pipeline_layout(self.pipeline_layout, None);
+            self.pipeline_layout = vk::PipelineLayout::null();
+        }
         // The pipeline layouts reference both descriptor set
         // layouts (set 0 + bone set 1), so they must be destroyed
         // AFTER the pipeline layouts. The bone layout was
         // previously leaked across reinit cycles, leaving a
         // stale Vulkan object that could trigger GPU faults.
-        device.destroy_descriptor_set_layout(self.bone_descriptor_set_layout, None);
-        self.bone_descriptor_set_layout = vk::DescriptorSetLayout::null();
-        device.destroy_render_pass(self.render_pass, None);
-        self.render_pass = vk::RenderPass::null();
+        if self.bone_descriptor_set_layout != vk::DescriptorSetLayout::null() {
+            device.destroy_descriptor_set_layout(self.bone_descriptor_set_layout, None);
+            self.bone_descriptor_set_layout = vk::DescriptorSetLayout::null();
+        }
+        if self.render_pass != vk::RenderPass::null() {
+            device.destroy_render_pass(self.render_pass, None);
+            self.render_pass = vk::RenderPass::null();
+        }
 
         for &iv in &self.swapchain_image_views {
-            device.destroy_image_view(iv, None);
+            if iv != vk::ImageView::null() {
+                device.destroy_image_view(iv, None);
+            }
         }
         self.swapchain_image_views.clear();
 
-        device.destroy_swapchain_khr(self.swapchain, None);
-        self.swapchain = vk::SwapchainKHR::null();
+        if self.swapchain != vk::SwapchainKHR::null() {
+            device.destroy_swapchain_khr(self.swapchain, None);
+            self.swapchain = vk::SwapchainKHR::null();
+        }
 
         device.destroy_device(None);
     }
