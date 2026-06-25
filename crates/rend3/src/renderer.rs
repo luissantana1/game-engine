@@ -419,6 +419,11 @@ impl Renderer {
                 "Device lost; waiting for retry".to_string(),
             ));
         }
+        let inner_size = window.inner_size();
+        eprintln!(
+            "[recreate] recreate_swapchain using inner size = {}x{}",
+            inner_size.width, inner_size.height
+        );
         unsafe {
             let device = self.device.as_ref().unwrap().clone();
             let instance = self.instance.as_ref().unwrap().clone();

@@ -480,6 +480,10 @@ impl ApplicationHandler for App {
                 if let Some(window) = &self.window {
                     let new_size = (window.inner_size().width, window.inner_size().height);
                     if self.last_swapchain_size != Some(new_size) {
+                        eprintln!(
+                            "[resize] WindowEvent::Resized: new size = {}x{}",
+                            new_size.0, new_size.1
+                        );
                         self.last_swapchain_size = Some(new_size);
                         self.pending_resize = true;
                     }
@@ -509,6 +513,11 @@ impl ApplicationHandler for App {
                     && let (Some(renderer), Some(window)) = (&self.renderer, &self.window)
                 {
                     self.pending_resize = false;
+                    let size = (window.inner_size().width, window.inner_size().height);
+                    eprintln!(
+                        "[resize] calling recreate_swapchain with size = {}x{}",
+                        size.0, size.1
+                    );
                     if let Err(e) = renderer.borrow_mut().recreate_swapchain(window) {
                         eprintln!("WARN: deferred recreate_swapchain failed: {e}");
                     }
