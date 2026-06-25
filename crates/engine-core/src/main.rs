@@ -623,14 +623,23 @@ impl ApplicationHandler for App {
                 // (too many device-lost cycles), exit cleanly instead
                 // of spinning forever. This is set by the renderer
                 // after REINIT_FATAL_THRESHOLD successful reinits.
+                //
+                // Use std::process::exit(0) instead of event_loop.exit()
+                // to BYPASS the cleanup that causes STATUS_ACCESS_VIOLATION
+                // (0xc0000005) on Intel Iris Xe. The catch_unwind around
+                // run_app can't catch this because 0xc0000005 is a
+                // Windows Structured Exception, not a Rust panic.
+                // Skipping the cleanup means Vulkan resources are leaked,
+                // but the OS reclaims them when the process exits. This
+                // is the pragmatic fix for an unfixable Intel driver
+                // bug.
                 if let Some(ref renderer) = self.renderer
                     && renderer.borrow().is_fatal_failure()
                 {
                     eprintln!(
                         "FATAL: engine exiting due to too many device-lost cycles. Please restart."
                     );
-                    event_loop.exit();
-                    return;
+                    std::process::exit(0);
                 }
 
                 // Process deferred resize from the WindowEvent::Resized
