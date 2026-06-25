@@ -98,6 +98,13 @@ struct App {
     /// user-requested "pause, recalculate, start again when
     /// everything is fine" flow.
     pause_rendering: bool,
+    /// Set by `WindowEvent::CloseRequested`. When true, the next
+    /// `RedrawRequested` will do all cleanup (with per-operation
+    /// `catch_unwind`) and then call `event_loop.exit()`. This
+    /// avoids the immediate `event_loop.exit()` on CloseRequested
+    /// which would trigger the `Drop` chain with a potentially
+    /// bad device, causing exit code 1.
+    closing: bool,
     /// Tracks whether `gui.new_frame()` was called without a matching
     /// `gui.end_frame()`. If true at the start of a frame, the
     /// previous frame's end_frame was skipped (e.g., because
@@ -130,6 +137,7 @@ impl App {
             pending_resize: true, // initial creation needs resize
             resize_deadline: Some(Instant::now()), // process immediately on first frame
             pause_rendering: false,
+            closing: false,
             gui_frame_active: false,
             last_gpu_time_ms: 0.0,
             last_gpu_time_supported: false,
@@ -313,6 +321,64 @@ impl App {
             None
         }
     }
+
+    /// Main-loop-driven shutdown with per-operation `catch_unwind`.
+    /// Called from `RedrawRequested` when `closing = true` (the X
+    /// button was pressed). Each cleanup operation is independently
+    /// wrapped so that a panic in one doesn't prevent the others
+    /// from running. A clean exit code 0 is more important than a
+    /// clean error message on shutdown.
+    fn shutdown_with_catch_unwind(&mut self) {
+        // Disconnect network client
+        if let Some(ref mut client) = self.net_client {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                client.disconnect();
+            }));
+            if let Err(e) = result {
+                eprintln!(
+                    "WARN: net_client.disconnect panicked on shutdown: {:?}",
+                    e
+                );
+            }
+        }
+
+        // ImGui cleanup (must run before renderer drop, because
+        // it uses the renderer's device)
+        if let Some(ref renderer) = self.renderer
+            && let Some(ref mut gui) = self.gui
+        {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let r = renderer.borrow();
+                unsafe { r.destroy_imgui_overlay(gui); }
+            }));
+            if let Err(e) = result {
+                eprintln!(
+                    "WARN: ImGui cleanup panicked on shutdown: {:?}",
+                    e
+                );
+            }
+        }
+
+        // Renderer drop (the main culprit - calls cleanup() which
+        // does many device.destroy_* calls that can panic on a
+        // bad device)
+        if let Some(renderer) = self.renderer.take() {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(renderer)));
+            if let Err(e) = result {
+                eprintln!("WARN: Renderer drop panicked on shutdown: {:?}", e);
+            }
+        }
+
+        // ImGui drop (after the renderer is gone, so the ImGui
+        // context is cleaned up without touching Vulkan)
+        if let Some(gui) = self.gui.take() {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(gui)));
+            if let Err(e) = result {
+                eprintln!("WARN: ImGui drop panicked on shutdown: {:?}", e);
+            }
+        }
+    }
 }
 
 impl ApplicationHandler for App {
@@ -493,7 +559,13 @@ impl ApplicationHandler for App {
                 if let Some(ref mut client) = self.net_client {
                     client.disconnect();
                 }
-                event_loop.exit();
+                // Defer the actual exit to the main loop. The main
+                // loop sees `closing = true` and runs the shutdown
+                // sequence with per-operation `catch_unwind`, then
+                // calls `event_loop.exit()`. This avoids the
+                // immediate Drop with a potentially bad device,
+                // which was causing exit code 1.
+                self.closing = true;
             }
             WindowEvent::Resized(_) => {
                 // Defer the heavy Vulkan work to the frame loop.
@@ -527,6 +599,17 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                // If the X button was pressed, do all cleanup here
+                // (with per-operation catch_unwind) before exiting.
+                // This avoids the immediate event_loop.exit() which
+                // would trigger the Drop chain with a potentially
+                // bad device, causing exit code 1.
+                if self.closing {
+                    self.shutdown_with_catch_unwind();
+                    event_loop.exit();
+                    return;
+                }
+
                 // If the renderer has hit the fatal-failure threshold
                 // (too many device-lost cycles), exit cleanly instead
                 // of spinning forever. This is set by the renderer
