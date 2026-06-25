@@ -221,6 +221,13 @@ pub struct Renderer {
     /// calling `vkDeviceWaitIdle` and (on success)
     /// `recreate_swapchain`.
     device_lost_retry_frames: u32,
+    /// When true, `render_frame` skips `acquire_next_image_khr` and
+    /// the swapchain-presenting parts of the frame, returning early
+    /// with empty FrameResult. Set after a successful reinit so the
+    /// Intel Iris Xe driver has one extra frame to settle before we
+    /// touch the swapchain (driver bug: first acquire after device
+    /// reinit can return DEVICE_LOST).
+    skip_next_acquire: bool,
     /// Phase 5 (skeletal): bone matrix SSBO + descriptor set.
     /// One global SSBO that the `BoneMatrices` system updates
     /// per frame. All renderables read from the same buffer.
@@ -261,6 +268,7 @@ impl Renderer {
             device: None,
             is_device_alive: true,
             device_lost_retry_frames: 0,
+            skip_next_acquire: false,
             bone_descriptor_set_layout: vk::DescriptorSetLayout::null(),
             bone_descriptor_set: vk::DescriptorSet::null(),
             bone_ssbo: vk::Buffer::null(),
@@ -467,6 +475,23 @@ impl Renderer {
 
             if let Err(e) = device.wait_for_fences(&[in_flight_fence], true, u64::MAX) {
                 eprintln!("WARN: wait_for_fences failed: {e}");
+                return FrameResult {
+                    gpu_time_us: 0,
+                    triangles_drawn: 0,
+                    draw_calls: 0,
+                };
+            }
+
+            // Intel Iris Xe driver bug workaround: after a successful
+            // reinit, the first acquire_next_image_khr call can
+            // return DEVICE_LOST, re-triggering the device-lost
+            // cycle. Skip the entire frame (no acquire, no present)
+            // and reset the fence so the next frame starts cleanly.
+            if self.skip_next_acquire {
+                self.skip_next_acquire = false;
+                if let Err(e) = device.reset_fences(&[in_flight_fence]) {
+                    eprintln!("WARN: reset_fences (skip) failed: {e}");
+                }
                 return FrameResult {
                     gpu_time_us: 0,
                     triangles_drawn: 0,
@@ -3669,6 +3694,11 @@ impl Renderer {
             // Mark the device as alive and clear the retry counter.
             self.is_device_alive = true;
             self.device_lost_retry_frames = 0;
+            // Intel Iris Xe driver bug: the first acquire_next_image_khr
+            // call after a device reinit can return DEVICE_LOST,
+            // re-triggering the cycle. Skip that first acquire and
+            // let the driver settle for one frame.
+            self.skip_next_acquire = true;
 
             eprintln!("INFO: device reinit succeeded");
             true
