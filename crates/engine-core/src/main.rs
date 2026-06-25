@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::str::FromStr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rend3::gui::ImGuiOverlay;
 use rend3::{CameraParams, Light, LightType, RenderConfig, Renderer, Scene};
@@ -38,6 +38,12 @@ use rollback_net::simulation::{DesyncDetection, GameSession, GgrsEvent, SessionB
 
 const WIDTH: u32 = 800;
 const HEIGHT: u32 = 600;
+/// Minimum delay between a `WindowEvent::Resized` and the deferred
+/// `recreate_swapchain` call. The Windows maximize/minimize
+/// animation fires multiple Resized events over ~200-300ms; without
+/// this debounce, the swapchain recreation races the animation and
+/// Intel's `device_wait_idle` returns DEVICE_LOST.
+const RESIZE_DEBOUNCE_MS: u64 = 300;
 
 fn apply_bit(value: u32, bit: u8, set: bool) -> u32 {
     if set {
@@ -74,6 +80,15 @@ struct App {
     /// the event handler (which races with the frame loop and can
     /// cause `device_wait_idle` to fail on Intel GPUs).
     pending_resize: bool,
+    /// Wall-clock instant at which the deferred resize becomes
+    /// eligible to be processed. Set to `now + RESIZE_DEBOUNCE` on
+    /// every `WindowEvent::Resized`. The frame loop only processes
+    /// the resize once `now >= resize_deadline`, giving the
+    /// maximize/minimize animation time to complete (and report its
+    /// final size) before we touch the swapchain. Without this, the
+    /// recreation races the animation and Intel's `device_wait_idle`
+    /// returns DEVICE_LOST.
+    resize_deadline: Option<Instant>,
     /// Tracks whether `gui.new_frame()` was called without a matching
     /// `gui.end_frame()`. If true at the start of a frame, the
     /// previous frame's end_frame was skipped (e.g., because
@@ -104,6 +119,7 @@ impl App {
             fps_counter: FpsCounter::new(1.0, 128),
             last_frame_instant: None,
             pending_resize: true, // initial creation needs resize
+            resize_deadline: Some(Instant::now()), // process immediately on first frame
             gui_frame_active: false,
             last_gpu_time_ms: 0.0,
             last_gpu_time_supported: false,
@@ -477,15 +493,25 @@ impl ApplicationHandler for App {
                 // `device_wait_idle failed: device lost`). The
                 // frame loop processes this flag at the start of
                 // `RedrawRequested`, where the GPU is idle.
+                //
+                // Debounce: the maximize/minimize animation fires
+                // multiple Resized events over ~200-300ms. If we
+                // recreate the swapchain mid-animation, Intel's
+                // device_wait_idle returns DEVICE_LOST. Wait
+                // RESIZE_DEBOUNCE (300ms) after the LAST Resized
+                // event before processing, so the animation has
+                // settled to its final size.
                 if let Some(window) = &self.window {
                     let new_size = (window.inner_size().width, window.inner_size().height);
                     if self.last_swapchain_size != Some(new_size) {
                         eprintln!(
-                            "[resize] WindowEvent::Resized: new size = {}x{}",
-                            new_size.0, new_size.1
+                            "[resize] WindowEvent::Resized: new size = {}x{}, debouncing {}ms",
+                            new_size.0, new_size.1, RESIZE_DEBOUNCE_MS
                         );
                         self.last_swapchain_size = Some(new_size);
                         self.pending_resize = true;
+                        self.resize_deadline =
+                            Some(Instant::now() + Duration::from_millis(RESIZE_DEBOUNCE_MS));
                     }
                 }
             }
@@ -511,8 +537,12 @@ impl ApplicationHandler for App {
                 // fail with DEVICE_LOST.
                 if self.pending_resize
                     && let (Some(renderer), Some(window)) = (&self.renderer, &self.window)
+                    && self
+                        .resize_deadline
+                        .is_none_or(|deadline| Instant::now() >= deadline)
                 {
                     self.pending_resize = false;
+                    self.resize_deadline = None;
                     let size = (window.inner_size().width, window.inner_size().height);
                     eprintln!(
                         "[resize] calling recreate_swapchain with size = {}x{}",
