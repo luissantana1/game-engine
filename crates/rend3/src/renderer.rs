@@ -251,6 +251,11 @@ pub struct Renderer {
     /// process exits cleanly with a clear log message instead of
     /// spinning forever.
     is_fatal_failure: bool,
+    /// Human-readable GPU device name (e.g., "Intel(R) Iris(R) Xe
+    /// Graphics"). Set in `pick_physical_device`. Used by the
+    /// loading screen in engine-core to warn the user about
+    /// known-problematic GPUs.
+    gpu_name: String,
     /// Phase 5 (skeletal): bone matrix SSBO + descriptor set.
     /// One global SSBO that the `BoneMatrices` system updates
     /// per frame. All renderables read from the same buffer.
@@ -302,6 +307,7 @@ impl Renderer {
             skip_next_render: false,
             reinit_attempt_count: 0,
             is_fatal_failure: false,
+            gpu_name: String::from("Unknown GPU"),
             bone_descriptor_set_layout: vk::DescriptorSetLayout::null(),
             bone_descriptor_set: vk::DescriptorSet::null(),
             bone_ssbo: vk::Buffer::null(),
@@ -1318,8 +1324,10 @@ impl Renderer {
             let props = instance.get_physical_device_properties(device);
             let name = CStr::from_ptr(props.device_name.as_ptr())
                 .to_str()
-                .unwrap_or("unknown");
+                .unwrap_or("unknown")
+                .to_string();
             eprintln!("Found GPU: {name}");
+            self.gpu_name = name;
 
             let features = instance.get_physical_device_features(device);
             if Self::get_queue_family_indices(instance, device, self.surface).is_some()
@@ -3631,6 +3639,33 @@ impl Renderer {
     /// `event_loop.exit()` for a clean shutdown.
     pub fn is_fatal_failure(&self) -> bool {
         self.is_fatal_failure
+    }
+
+    /// Returns the human-readable GPU device name (e.g.,
+    /// "Intel(R) Iris(R) Xe Graphics"). Set in
+    /// `pick_physical_device`. Used by the loading screen to warn
+    /// the user about known-problematic GPUs.
+    pub fn gpu_name(&self) -> &str {
+        &self.gpu_name
+    }
+
+    /// Synchronization check: wait for the GPU to be idle. This
+    /// ensures all initialization work is complete before the main
+    /// render loop starts. Called from the loading screen. If this
+    /// returns an error, the GPU is in a bad state.
+    pub fn sync_check(&mut self) -> Result<(), String> {
+        if !self.is_device_alive {
+            return Err("device is not alive".to_string());
+        }
+        let device = self
+            .device
+            .as_ref()
+            .ok_or_else(|| "no device".to_string())?;
+        unsafe {
+            device
+                .device_wait_idle()
+                .map_err(|e| format!("device_wait_idle failed: {e}"))
+        }
     }
 
     /// Attempt to recover from `VK_ERROR_DEVICE_LOST`. Called by

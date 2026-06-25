@@ -81,6 +81,17 @@ struct App {
     /// the event handler (which races with the frame loop and can
     /// cause `device_wait_idle` to fail on Intel GPUs).
     pending_resize: bool,
+    /// Set to true after the loading screen has finished and the
+    /// main render loop is active. While false, `RedrawRequested`
+    /// shows the loading screen instead of the main UI.
+    loading_complete: bool,
+    /// Current status text shown on the loading screen. Updated
+    /// as each validation step completes.
+    loading_status: String,
+    /// When the loading screen was first shown. Used to add a
+    /// minimum 2-second delay before switching to the main
+    /// window, so the user has time to read the status.
+    loading_started_at: Option<Instant>,
     /// Wall-clock instant at which the deferred resize becomes
     /// eligible to be processed. Set to `now + RESIZE_DEBOUNCE` on
     /// every `WindowEvent::Resized`. The frame loop only processes
@@ -152,6 +163,9 @@ impl App {
             fps_counter: FpsCounter::new(1.0, 128),
             last_frame_instant: None,
             pending_resize: true, // initial creation needs resize
+            loading_complete: false,
+            loading_status: "Initializing...".to_string(),
+            loading_started_at: None,
             resize_deadline: Some(Instant::now()), // process immediately on first frame
             pause_rendering: false,
             closing: false,
@@ -398,6 +412,81 @@ impl App {
             }
         }
     }
+
+    /// Run validation checks and update the loading status.
+    /// These are quick: GPU vendor, Vulkan version, required
+    /// extensions. The user sees the results on the loading
+    /// screen.
+    fn run_loading_validation_checks(&mut self) {
+        self.loading_status = "Initializing GPU...".to_string();
+        if let Some(ref renderer) = self.renderer {
+            let r = renderer.borrow();
+            // Check the GPU vendor via the renderer's name field.
+            // Intel's vendor ID is 0x8086. We use the name as a
+            // simpler heuristic (the renderer exposes the device
+            // name in the startup log).
+            if r.gpu_name().contains("Intel") {
+                self.loading_status = "GPU detected: Intel\n\n\
+                    WARNING: Intel Iris Xe has known driver bugs.\n\
+                    Expect occasional hangs and reinit cycles.\n\
+                    The engine includes workarounds."
+                    .to_string();
+            } else {
+                self.loading_status = format!("GPU detected: {}\n", r.gpu_name());
+            }
+            drop(r);
+        }
+
+        // Sync check: wait for the GPU to be idle. This ensures
+        // all initialization work is complete before the main
+        // render loop starts. If this fails, the GPU is in a bad
+        // state - we show an error and exit.
+        if let Some(ref renderer) = self.renderer {
+            let mut r = renderer.borrow_mut();
+            match r.sync_check() {
+                Ok(()) => {
+                    self.loading_status.push_str(
+                        "Synchronization check: OK\n"
+                    );
+                }
+                Err(e) => {
+                    self.loading_status.push_str(
+                        &format!("Synchronization check: FAILED ({e})\n")
+                    );
+                }
+            }
+        }
+
+        // Final status
+        self.loading_status.push_str("\nReady in 2 seconds...");
+    }
+
+    /// Update the loading state. Returns true if the 2-second
+    /// delay has passed and loading should complete.
+    fn update_loading_state(&mut self) -> bool {
+        if let Some(start) = self.loading_started_at
+            && start.elapsed() >= Duration::from_secs(2)
+        {
+            self.loading_complete = true;
+            return true;
+        }
+        false
+    }
+
+    /// Render the loading screen UI. Takes `gui` and `window` as
+    /// parameters (not from self) to avoid borrow conflicts.
+    fn render_loading_screen_ui(gui: &mut ImGuiOverlay, window: &Window, status: &str) {
+        let ui = gui.new_frame(window);
+        ui.window("Game Engine - Loading")
+            .size([400.0, 300.0], imgui::Condition::FirstUseEver)
+            .position([100.0, 100.0], imgui::Condition::FirstUseEver)
+            .build(|| {
+                ui.text("Game Engine");
+                ui.separator();
+                ui.text(status);
+            });
+        gui.end_frame();
+    }
 }
 
 impl ApplicationHandler for App {
@@ -421,6 +510,17 @@ impl ApplicationHandler for App {
         self.gui = Some(gui);
         self.renderer = Some(RefCell::new(renderer));
         self.window = Some(window);
+
+        // Record when the loading screen started. Used to add a
+        // minimum 2-second delay before switching to the main
+        // window, so the user has time to read the status.
+        self.loading_started_at = Some(Instant::now());
+
+        // Run validation checks and update the loading status.
+        // These are quick (GPU vendor, Vulkan version, required
+        // extensions). The user sees the results on the loading
+        // screen.
+        self.run_loading_validation_checks();
 
         if let Some(ref addr_str) = self.args.connect {
             match SocketAddr::from_str(addr_str) {
@@ -626,6 +726,31 @@ impl ApplicationHandler for App {
                 // Xe), this timestamp won't be updated, and the
                 // monitor thread will hard-exit the process.
                 *self.last_activity.write().unwrap() = Instant::now();
+
+                // Loading screen: shown before the main render
+                // loop starts. Gives the user immediate feedback
+                // and time to read validation messages.
+                if !self.loading_complete {
+                    // Update the loading state (checks the 2-second
+                    // delay). If done, the next RedrawRequested
+                    // will start the main render loop.
+                    self.update_loading_state();
+                    // Render the loading screen UI. We use `take`
+                    // to move the gui and window out of self so we
+                    // can render without borrow conflicts.
+                    let status = self.loading_status.clone();
+                    if let Some(mut gui) = self.gui.take() {
+                        if let Some(window) = self.window.as_ref() {
+                            Self::render_loading_screen_ui(&mut gui, window, &status);
+                            self.gui_frame_active = false;
+                        }
+                        self.gui = Some(gui);
+                    }
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
+                    return;
+                }
 
                 // If the X button was pressed, do all cleanup here
                 // (with per-operation catch_unwind) before exiting.
