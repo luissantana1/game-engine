@@ -3498,7 +3498,7 @@ impl Renderer {
         unsafe {
             // Step 1: destroy all device-dependent resources and
             // the logical device itself.
-            eprintln!("[reinit] step 1/26: cleanup + destroy_device");
+            eprintln!("[reinit] step 1/28: cleanup + destroy_device");
             if let Some(device) = self.device.take() {
                 let _ = device.device_wait_idle();
                 self.cleanup(&device, &instance);
@@ -3508,7 +3508,7 @@ impl Renderer {
             }
 
             // Step 2: create a new logical device.
-            eprintln!("[reinit] step 2/26: create_logical_device");
+            eprintln!("[reinit] step 2/28: create_logical_device");
             self.device = match self.create_logical_device(&instance) {
                 Ok(d) => Some(d),
                 Err(e) => {
@@ -3519,82 +3519,82 @@ impl Renderer {
 
             // Step 3: re-run the device-dependent parts of init.
             // These mirror the order in `init`.
-            eprintln!("[reinit] step 3/26: create_pipeline_cache");
+            eprintln!("[reinit] step 3/28: create_pipeline_cache");
             if let Err(e) = self.create_pipeline_cache() {
                 eprintln!("WARN: reinit failed at create_pipeline_cache: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 4/26: create_swapchain");
+            eprintln!("[reinit] step 4/28: create_swapchain");
             if let Err(e) = self.create_swapchain(window, &instance) {
                 eprintln!("WARN: reinit failed at create_swapchain: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 5/26: create_swapchain_image_views");
+            eprintln!("[reinit] step 5/28: create_swapchain_image_views");
             if let Err(e) = self.create_swapchain_image_views() {
                 eprintln!("WARN: reinit failed at create_swapchain_image_views: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 6/26: create_render_pass");
+            eprintln!("[reinit] step 6/28: create_render_pass");
             if let Err(e) = self.create_render_pass(&instance) {
                 eprintln!("WARN: reinit failed at create_render_pass: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 7/26: create_shadow_render_pass");
+            eprintln!("[reinit] step 7/28: create_shadow_render_pass");
             if let Err(e) = self.create_shadow_render_pass() {
                 eprintln!("WARN: reinit failed at create_shadow_render_pass: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 8/26: create_descriptor_set_layout");
+            eprintln!("[reinit] step 8/28: create_descriptor_set_layout");
             if let Err(e) = self.create_descriptor_set_layout() {
                 eprintln!("WARN: reinit failed at create_descriptor_set_layout: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 9/26: create_compute_pipeline");
+            eprintln!("[reinit] step 9/28: create_compute_pipeline");
             if let Err(e) = self.create_compute_pipeline() {
                 eprintln!("WARN: reinit failed at create_compute_pipeline: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 10/26: create_light_cull_buffers");
+            eprintln!("[reinit] step 10/28: create_light_cull_buffers");
             if let Err(e) = self.create_light_cull_buffers(&instance) {
                 eprintln!("WARN: reinit failed at create_light_cull_buffers: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 11/26: create_pipeline");
+            eprintln!("[reinit] step 11/28: create_pipeline");
             if let Err(e) = self.create_pipeline() {
                 eprintln!("WARN: reinit failed at create_pipeline: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 12/26: create_shadow_pipeline");
+            eprintln!("[reinit] step 12/28: create_shadow_pipeline");
             if let Err(e) = self.create_shadow_pipeline() {
                 eprintln!("WARN: reinit failed at create_shadow_pipeline: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 13/26: create_command_pool");
+            eprintln!("[reinit] step 13/28: create_command_pool");
             if let Err(e) = self.create_command_pool(&instance) {
                 eprintln!("WARN: reinit failed at create_command_pool: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 14/26: create_depth_objects");
+            eprintln!("[reinit] step 14/28: create_depth_objects");
             if let Err(e) = self.create_depth_objects(&instance) {
                 eprintln!("WARN: reinit failed at create_depth_objects: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 15/26: create_msaa_color_objects");
+            eprintln!("[reinit] step 15/28: create_msaa_color_objects");
             if let Err(e) = self.create_msaa_color_objects(&instance) {
                 eprintln!("WARN: reinit failed at create_msaa_color_objects: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 16/26: create_shadow_map_resources");
+            eprintln!("[reinit] step 16/28: create_shadow_map_resources");
             if let Err(e) = self.create_shadow_map_resources(&instance) {
                 eprintln!("WARN: reinit failed at create_shadow_map_resources: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 17/26: create_framebuffers");
+            eprintln!("[reinit] step 17/28: create_framebuffers");
             if let Err(e) = self.create_framebuffers() {
                 eprintln!("WARN: reinit failed at create_framebuffers: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 18/26: create_shadow_framebuffer");
+            eprintln!("[reinit] step 18/28: create_shadow_framebuffer");
             if let Err(e) = self.create_shadow_framebuffer() {
                 eprintln!("WARN: reinit failed at create_shadow_framebuffer: {e:?}");
                 return false;
@@ -3602,45 +3602,47 @@ impl Renderer {
             // Re-upload the default cube mesh. This is the only
             // mesh we have in our demo; production code would also
             // re-upload user meshes here.
-            eprintln!("[reinit] step 19/26: upload_default_cube");
+            eprintln!("[reinit] step 19/28: upload_default_cube");
             if let Err(e) = self.upload_default_cube(&instance) {
                 eprintln!("WARN: reinit failed at upload_default_cube: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 20/26: create_texture_sampler");
+            eprintln!("[reinit] step 20/28: create_texture_sampler");
             if let Err(e) = self.create_texture_sampler() {
                 eprintln!("WARN: reinit failed at create_texture_sampler: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 21/26: create_default_texture");
+            eprintln!("[reinit] step 21/28: create_default_texture");
             if let Err(e) = self.create_default_texture(&instance) {
                 eprintln!("WARN: reinit failed at create_default_texture: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 22/26: create_scene_uniform_buffer");
+            eprintln!("[reinit] step 22/28: create_scene_uniform_buffer");
             if let Err(e) = self.create_scene_uniform_buffer(&instance) {
                 eprintln!("WARN: reinit failed at create_scene_uniform_buffer: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 23/26: create_descriptor_pool");
+            eprintln!("[reinit] step 23/28: create_descriptor_pool");
             if let Err(e) = self.create_descriptor_pool() {
                 eprintln!("WARN: reinit failed at create_descriptor_pool: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 24/26: create_descriptor_set");
+            eprintln!("[reinit] step 24/28: create_descriptor_set");
             if let Err(e) = self.create_descriptor_set() {
                 eprintln!("WARN: reinit failed at create_descriptor_set: {e:?}");
                 return false;
             }
-            eprintln!("[reinit] step 25/26: create_command_pools + sync + timestamp");
+            eprintln!("[reinit] step 25/27: create_command_pools");
             if let Err(e) = self.create_command_pools(&instance) {
                 eprintln!("WARN: reinit failed at create_command_pools: {e:?}");
                 return false;
             }
+            eprintln!("[reinit] step 26/27: create_sync_objects");
             if let Err(e) = self.create_sync_objects() {
                 eprintln!("WARN: reinit failed at create_sync_objects: {e:?}");
                 return false;
             }
+            eprintln!("[reinit] step 27/27: create_timestamp_pool");
             if let Err(e) = self.create_timestamp_pool(&instance) {
                 eprintln!("WARN: reinit failed at create_timestamp_pool: {e:?}");
                 return false;
@@ -3648,7 +3650,7 @@ impl Renderer {
             // Phase 5 (skeletal): bone matrix SSBO + descriptor set
             // must be recreated after device loss, otherwise
             // update_bone_ssbo / bind_bone_descriptor use stale handles.
-            eprintln!("[reinit] step 26/26: create_bone_resources");
+            eprintln!("[reinit] step 28/28: create_bone_resources");
             if let Err(e) = self.create_bone_resources(&instance) {
                 eprintln!("WARN: reinit failed at create_bone_resources: {e:?}");
                 return false;
@@ -3683,14 +3685,39 @@ impl Renderer {
     unsafe fn cleanup(&mut self, device: &Device, _instance: &Instance) {
         self.destroy_light_cull_buffers(device);
         self.destroy_timestamp_pool(device);
+        // The per-image command pools (one per swapchain image)
+        // are separate from the single `self.command_pool` field
+        // that we destroy below. They MUST be destroyed here
+        // because the reinit's `create_command_pools` iterates
+        // over the stale vec and calls vkDestroyCommandPool on
+        // invalid handles, which faults the GPU with
+        // 0xc000041d (STATUS_INVALID_DEVICE_OBJECT_STATE).
+        self.destroy_command_pools(device);
         device.destroy_pipeline(self.compute_pipeline, None);
         self.compute_pipeline = vk::Pipeline::null();
         device.destroy_pipeline_layout(self.compute_pipeline_layout, None);
         self.compute_pipeline_layout = vk::PipelineLayout::null();
         device.destroy_descriptor_pool(self.descriptor_pool, None);
         self.descriptor_pool = vk::DescriptorPool::null();
+        // The descriptor pool owns both descriptor sets (set 0 and
+        // the bone set). Nulling the bone_descriptor_set field here
+        // is the documentation that the set is gone; the actual
+        // destruction happened inside the pool destroy above.
+        self.bone_descriptor_set = vk::DescriptorSet::null();
         device.destroy_buffer(self.scene_uniform_buffer, None);
+        device.destroy_buffer(self.bone_ssbo, None);
+        self.scene_uniform_buffer = vk::Buffer::null();
+        self.bone_ssbo = vk::Buffer::null();
         device.free_memory(self.scene_uniform_memory, None);
+        device.free_memory(self.bone_ssbo_memory, None);
+        self.scene_uniform_memory = vk::DeviceMemory::null();
+        self.bone_ssbo_memory = vk::DeviceMemory::null();
+        // Mapped pointers are only valid for the lifetime of the
+        // device. Reset to null so any accidental use after cleanup
+        // hits the null check in update_bone_ssbo instead of
+        // touching freed memory.
+        self.bone_ssbo_mapped = std::ptr::null_mut();
+        self.bone_count = 0;
         device.destroy_descriptor_set_layout(self.descriptor_set_layout, None);
         self.descriptor_set_layout = vk::DescriptorSetLayout::null();
         device.destroy_sampler(self.shadow_sampler, None);
@@ -3769,6 +3796,13 @@ impl Renderer {
         self.pipeline = vk::Pipeline::null();
         device.destroy_pipeline_layout(self.pipeline_layout, None);
         self.pipeline_layout = vk::PipelineLayout::null();
+        // The pipeline layouts reference both descriptor set
+        // layouts (set 0 + bone set 1), so they must be destroyed
+        // AFTER the pipeline layouts. The bone layout was
+        // previously leaked across reinit cycles, leaving a
+        // stale Vulkan object that could trigger GPU faults.
+        device.destroy_descriptor_set_layout(self.bone_descriptor_set_layout, None);
+        self.bone_descriptor_set_layout = vk::DescriptorSetLayout::null();
         device.destroy_render_pass(self.render_pass, None);
         self.render_pass = vk::RenderPass::null();
 
