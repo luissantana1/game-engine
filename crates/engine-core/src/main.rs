@@ -4,7 +4,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use rend3::gui::ImGuiOverlay;
-use rend3::{CameraParams, Light, LightType, RenderConfig, Renderer, Scene};
+use rend3::{CameraParams, FrameResult, Light, LightType, RenderConfig, Renderer, Scene};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, WindowEvent};
@@ -942,8 +942,27 @@ impl ApplicationHandler for App {
                     };
 
                     if let Some(window) = &self.window {
-                        let frame_result =
-                            r.render_frame(window, &scene, &camera, self.gui.as_mut());
+                        // Wrap render_frame in catch_unwind. If it
+                        // panics (e.g., Vulkan error on a bad
+                        // device, RefCell double-borrow), the
+                        // panic is caught, logged, and the frame
+                        // is skipped. The engine continues running
+                        // instead of exiting with code 1.
+                        let frame_result = match std::panic::catch_unwind(
+                            std::panic::AssertUnwindSafe(|| {
+                                r.render_frame(window, &scene, &camera, self.gui.as_mut())
+                            }),
+                        ) {
+                            Ok(r) => r,
+                            Err(e) => {
+                                eprintln!("WARN: render_frame panicked: {:?}", e);
+                                FrameResult {
+                                    gpu_time_us: 0,
+                                    triangles_drawn: 0,
+                                    draw_calls: 0,
+                                }
+                            }
+                        };
                         self.last_gpu_time_supported = r.gpu_timestamps_supported();
                         self.last_gpu_time_ms = frame_result.gpu_time_us as f32 / 1000.0;
                     }
