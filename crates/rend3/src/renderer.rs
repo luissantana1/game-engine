@@ -228,6 +228,21 @@ pub struct Renderer {
     /// touch the swapchain (driver bug: first acquire after device
     /// reinit can return DEVICE_LOST).
     skip_next_acquire: bool,
+    /// Count of successful reinit attempts since startup. Incremented
+    /// after each successful reinit. Used to detect the
+    /// "infinite device-lost cycle" pattern on Intel Iris Xe (where
+    /// the F11 fullscreen toggle repeatedly loses and recreates the
+    /// device). When this exceeds `REINIT_FATAL_THRESHOLD`, we set
+    /// `is_fatal_failure` to give the engine a clean exit path
+    /// instead of logging the cycle forever.
+    reinit_attempt_count: u32,
+    /// When true, the engine has detected an unrecoverable pattern
+    /// (too many device-lost cycles in a row) and `render_frame` will
+    /// refuse to do any GPU work. The engine's main loop polls
+    /// `is_fatal_failure()` and calls `event_loop.exit()` so the
+    /// process exits cleanly with a clear log message instead of
+    /// spinning forever.
+    is_fatal_failure: bool,
     /// Phase 5 (skeletal): bone matrix SSBO + descriptor set.
     /// One global SSBO that the `BoneMatrices` system updates
     /// per frame. All renderables read from the same buffer.
@@ -246,6 +261,13 @@ pub struct Renderer {
 /// frames to clean up internal state before the next
 /// `vkDeviceWaitIdle` succeeds. 60 frames ≈ 1 second at 60 Hz.
 const DEVICE_LOST_RETRY_FRAMES: u32 = 60;
+/// After this many successful reinits in a row (no clean frames
+/// between them), assume the device is stuck in a cycle and
+/// signal a fatal failure so the engine can exit cleanly. 3
+/// attempts × ~1 second each = ~3 seconds of cycle time before
+/// the user sees the exit message, which is enough to feel
+/// responsive without being too aggressive.
+const REINIT_FATAL_THRESHOLD: u32 = 3;
 
 impl Renderer {
     pub fn new(window: &Window, config: RenderConfig) -> Result<Self, RenderError> {
@@ -269,6 +291,8 @@ impl Renderer {
             is_device_alive: true,
             device_lost_retry_frames: 0,
             skip_next_acquire: false,
+            reinit_attempt_count: 0,
+            is_fatal_failure: false,
             bone_descriptor_set_layout: vk::DescriptorSetLayout::null(),
             bone_descriptor_set: vk::DescriptorSet::null(),
             bone_ssbo: vk::Buffer::null(),
@@ -432,6 +456,15 @@ impl Renderer {
         camera: &CameraParams,
         gui: Option<&mut ImGuiOverlay>,
     ) -> FrameResult {
+        // Fatal failure: too many device-lost cycles. Skip all GPU
+        // work; the main loop polls is_fatal_failure() and exits.
+        if self.is_fatal_failure {
+            return FrameResult {
+                gpu_time_us: 0,
+                triangles_drawn: 0,
+                draw_calls: 0,
+            };
+        }
         // Step 4 (full): if the device was lost, decrement the retry
         // counter and (when it reaches zero) attempt to recover.
         // Recovery: try vkDeviceWaitIdle (the driver may have
@@ -3484,6 +3517,14 @@ impl Renderer {
         self.is_device_alive
     }
 
+    /// Returns true when the renderer has given up on the device
+    /// after too many consecutive device-lost reinits (Intel Iris Xe
+    /// F11/[] fullscreen cycle). The main loop polls this and calls
+    /// `event_loop.exit()` for a clean shutdown.
+    pub fn is_fatal_failure(&self) -> bool {
+        self.is_fatal_failure
+    }
+
     /// Attempt to recover from `VK_ERROR_DEVICE_LOST`. Called by
     /// `render_frame` after the device-lost retry counter reaches
     /// zero.
@@ -3699,6 +3740,22 @@ impl Renderer {
             // re-triggering the cycle. Skip that first acquire and
             // let the driver settle for one frame.
             self.skip_next_acquire = true;
+            // Track how many times we've successfully reinit'd in
+            // a row. If the F11/[] fullscreen cycle re-triggers the
+            // device loss repeatedly, the skip_next_acquire flag
+            // alone may not be enough. After REINIT_FATAL_THRESHOLD
+            // successful reinits, mark the engine as fatally failed
+            // so the main loop can exit cleanly instead of spinning
+            // forever in the cycle.
+            self.reinit_attempt_count += 1;
+            if self.reinit_attempt_count > REINIT_FATAL_THRESHOLD {
+                eprintln!(
+                    "FATAL: too many device-lost cycles ({} reinits); engine exiting. Please restart.",
+                    self.reinit_attempt_count
+                );
+                self.is_fatal_failure = true;
+                return false;
+            }
 
             eprintln!("INFO: device reinit succeeded");
             true
