@@ -23,6 +23,12 @@ pub struct CliArgs {
 
     #[arg(long, help = "Path to mod directory")]
     pub mod_dir: Option<String>,
+
+    #[arg(
+        long,
+        help = "Run in fullscreen mode (default: windowed, non-resizable)"
+    )]
+    pub full_screen: bool,
 }
 
 impl CliArgs {
@@ -51,6 +57,19 @@ mod tests {
         assert_eq!(args.port, 8765);
         assert!(args.connect.is_none());
         assert!(args.mod_dir.is_none());
+        assert!(!args.full_screen);
+    }
+
+    #[test]
+    fn test_full_screen_flag() {
+        let args = CliArgs::parse_from(["game-engine", "--full-screen"]);
+        assert!(args.full_screen);
+    }
+
+    #[test]
+    fn test_default_is_not_full_screen() {
+        let args = CliArgs::parse_from(["game-engine"]);
+        assert!(!args.full_screen);
     }
 
     #[test]
@@ -98,6 +117,7 @@ mod tests {
             "ws://127.0.0.1:3536",
             "--mod-dir",
             "./my-mods",
+            "--full-screen",
         ]);
         assert!(args.synctest);
         assert_eq!(args.input_delay, 3);
@@ -105,5 +125,6 @@ mod tests {
         assert_eq!(args.connect.unwrap(), "10.0.0.1:7777");
         assert_eq!(args.matchbox.unwrap(), "ws://127.0.0.1:3536");
         assert_eq!(args.mod_dir.unwrap(), "./my-mods");
+        assert!(args.full_screen);
     }
 }

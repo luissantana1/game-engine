@@ -504,15 +504,20 @@ impl ApplicationHandler for App {
             "Game Engine"
         };
 
-        let window_attrs = Window::default_attributes()
+        let mut window_attrs = Window::default_attributes()
             .with_title(window_title)
             .with_inner_size(LogicalSize::new(WIDTH as f64, HEIGHT as f64))
-            // Hardcode fullscreen + non-resizable to isolate the
-            // resize trigger. If the engine still breaks without
-            // any WindowEvent::Resized events, the bug is
-            // elsewhere (initial GPU init, loading screen, etc.).
-            .with_fullscreen(Some(Fullscreen::Borderless(None)))
+            // Always non-resizable: the Intel Iris Xe driver has
+            // broken resize handling that triggers DEVICE_LOST.
+            // The maximize button is disabled. Use --full-screen
+            // for borderless fullscreen instead.
             .with_resizable(false);
+
+        if self.args.full_screen {
+            // --full-screen: borderless fullscreen mode.
+            window_attrs = window_attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
+        // Default: windowed mode at the configured size.
         let window = event_loop.create_window(window_attrs).unwrap();
 
         let config = RenderConfig::default();
