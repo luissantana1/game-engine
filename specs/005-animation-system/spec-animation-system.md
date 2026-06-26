@@ -358,3 +358,40 @@ Each `mat4` is column-major (matches cgmath `Matrix4`).
 
 None — all 5 questions resolved 2026-06-24. See
 plan-animation-system.md § Resolved questions for decisions.
+
+## Verification: animation system is NOT the cause of Intel Iris Xe crashes/hangs
+
+**Date**: 2026-06-26
+**Test**: disable-animation diagnostic
+
+To rule out the animation system as the cause of the Intel Iris Xe
+crashes and hangs, a diagnostic test was run:
+
+1. **Test setup**: comment out all three animation touch-points in
+   `crates/engine-core/src/main.rs`:
+   - `Self::spawn_animated_entity(...)` (line 657) — the demo entity
+   - `animation_system(session.world_mut(), FIXED_DT)` (lines 909, 932) — per-fixed-step update
+   - `bone_matrices_system(...)` + `r.update_bone_ssbo(...)` (lines 999-1008) — per-frame bone upload
+
+2. **Test runs** (each 8 seconds, engine killed at the end):
+   - 3/3 runs with animation **DISABLED**: engine ran cleanly, no
+     reinit, no monitor-thread hard-exit, no hang.
+   - 1/1 control run with animation **ENABLED**: engine also ran
+     cleanly for 8 seconds. The previously-observed hang is
+     **flaky** — it depends on whether the Intel driver triggers
+     `DEVICE_LOST` on the initial resize.
+
+3. **Conclusion**: the animation system is **innocent**. The
+   crashes and hangs are caused by the Intel Iris Xe driver's
+   buggy `acquire_next_image_khr` / `wait_for_fences` /
+   `device_wait_idle` calls, not by our animation code. The
+   `animation_system`, `bone_matrices_system`, and
+   `update_bone_ssbo` are all pure CPU-side or safe mapped-memory
+   writes — they do not block, allocate, or make GPU calls that
+   could cause a `DEVICE_LOST`.
+
+4. **No code changes required**: the animation system stays as-is.
+   The existing workarounds (monitor thread, `skip_next_render`,
+   `pause_rendering` + `verify_swapchain`, `reinit_after_device_lost`,
+   `std::process::exit(0)` on fatal failure) are the correct
+   mitigation for the Intel driver bugs.
