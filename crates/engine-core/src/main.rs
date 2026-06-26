@@ -506,7 +506,13 @@ impl ApplicationHandler for App {
 
         let window_attrs = Window::default_attributes()
             .with_title(window_title)
-            .with_inner_size(LogicalSize::new(WIDTH as f64, HEIGHT as f64));
+            .with_inner_size(LogicalSize::new(WIDTH as f64, HEIGHT as f64))
+            // Hardcode fullscreen + non-resizable to isolate the
+            // resize trigger. If the engine still breaks without
+            // any WindowEvent::Resized events, the bug is
+            // elsewhere (initial GPU init, loading screen, etc.).
+            .with_fullscreen(Some(Fullscreen::Borderless(None)))
+            .with_resizable(false);
         let window = event_loop.create_window(window_attrs).unwrap();
 
         let config = RenderConfig::default();
