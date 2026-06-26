@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::str::FromStr;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -101,6 +102,14 @@ struct App {
     /// recreation races the animation and Intel's `device_wait_idle`
     /// returns DEVICE_LOST.
     resize_deadline: Option<Instant>,
+    /// True while a resize/reinit is in progress. The monitor
+    /// thread checks this flag and skips its 3-second hard-exit
+    /// when true (the 3-4 second post-reinit hang on Intel Iris
+    /// Xe is expected, not a deadlock). Cleared once the
+    /// swapchain is verified stable via `verify_swapchain`.
+    /// Shared via Arc<AtomicBool> so the monitor thread can read
+    /// it without borrowing the App.
+    in_resize: Arc<AtomicBool>,
     /// When true, `render_frame` is skipped and no GPU work is done.
     /// Set by the maximize/resize path so the engine pauses while
     /// the deferred resize handler triggers a full reinit. Cleared
@@ -167,6 +176,7 @@ impl App {
             loading_status: "Initializing...".to_string(),
             loading_started_at: None,
             resize_deadline: Some(Instant::now()), // process immediately on first frame
+            in_resize: Arc::new(AtomicBool::new(false)),
             pause_rendering: false,
             closing: false,
             frame_start: None,
@@ -707,6 +717,13 @@ impl ApplicationHandler for App {
                         self.last_swapchain_size = Some(new_size);
                         self.pending_resize = true;
                         self.pause_rendering = true;
+                        // Mark in_resize = true so the monitor
+                        // thread does NOT hard-exit while we wait
+                        // for the deferred handler to recalculate.
+                        // The 3-4 second post-reinit hang on Intel
+                        // Iris Xe is expected during resize.
+                        self.in_resize
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
                         self.resize_deadline =
                             Some(Instant::now() + Duration::from_millis(RESIZE_DEBOUNCE_MS));
                     }
@@ -801,35 +818,59 @@ impl ApplicationHandler for App {
                         size.1,
                         renderer.borrow().is_device_alive()
                     );
-                    let mut r = renderer.borrow_mut();
-                    // Try the soft path first: just recreate the
-                    // swapchain at the new size. If the device is
-                    // already lost (Intel driver race), fall back to
-                    // the full device reinit. This is the
-                    // user-requested "recalculate" step: don't wait
-                    // for the device-lost cycle to trigger, do it
-                    // proactively right when the resize settles.
-                    match r.recreate_swapchain(window) {
-                        Ok(()) => {
-                            eprintln!("[resize] recreate_swapchain OK; unpausing");
-                            self.pause_rendering = false;
-                        }
-                        Err(_e) => {
-                            eprintln!("[resize] recreate_swapchain failed; running full reinit");
-                            if r.reinit_after_device_lost(window) {
-                                eprintln!(
-                                    "[resize] full reinit OK; keeping paused for verification"
-                                );
-                                // Keep pause_rendering = true. The
-                                // next render_frame will do a
-                                // verification acquire; if it
-                                // succeeds, pause_rendering is
-                                // cleared there ("start again when
-                                // everything is fine").
-                            } else {
-                                eprintln!("[resize] full reinit FAILED; keeping paused");
+                    // Wrap the recreate logic in catch_unwind so a
+                    // panic from a bad Vulkan call doesn't crash the
+                    // process. If it panics, we stay paused and the
+                    // next resize event will retry.
+                    let resize_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                        || {
+                            let mut r = renderer.borrow_mut();
+                            // Try the soft path first: just recreate the
+                            // swapchain at the new size. If the device is
+                            // already lost (Intel driver race), fall back to
+                            // the full device reinit. This is the
+                            // user-requested "recalculate" step: don't wait
+                            // for the device-lost cycle to trigger, do it
+                            // proactively right when the resize settles.
+                            match r.recreate_swapchain(window) {
+                                Ok(()) => {
+                                    eprintln!("[resize] recreate_swapchain OK; unpausing");
+                                    self.pause_rendering = false;
+                                    self.in_resize
+                                        .store(false, std::sync::atomic::Ordering::Relaxed);
+                                    true
+                                }
+                                Err(_e) => {
+                                    eprintln!(
+                                        "[resize] recreate_swapchain failed; running full reinit"
+                                    );
+                                    if r.reinit_after_device_lost(window) {
+                                        eprintln!(
+                                            "[resize] full reinit OK; keeping paused for verification"
+                                        );
+                                        // Keep pause_rendering = true. The
+                                        // next render_frame will do a
+                                        // verification acquire; if it
+                                        // succeeds, pause_rendering is
+                                        // cleared there ("start again when
+                                        // everything is fine").
+                                        // Keep in_resize = true until
+                                        // verify_swapchain succeeds.
+                                        false
+                                    } else {
+                                        eprintln!("[resize] full reinit FAILED; keeping paused");
+                                        // Keep in_resize = true so the
+                                        // monitor thread keeps waiting.
+                                        false
+                                    }
+                                }
                             }
-                        }
+                        },
+                    ));
+                    if let Err(e) = resize_result {
+                        eprintln!("WARN: resize handler panicked: {:?}", e);
+                        // Stay paused, keep in_resize = true, retry on
+                        // next resize event.
                     }
                 }
 
@@ -972,6 +1013,11 @@ impl ApplicationHandler for App {
                     if verified {
                         eprintln!("[pause] verify_swapchain OK; resuming rendering");
                         self.pause_rendering = false;
+                        // Clear in_resize: the swapchain is stable,
+                        // the monitor thread can resume its 3-second
+                        // hard-exit behavior.
+                        self.in_resize
+                            .store(false, std::sync::atomic::Ordering::Relaxed);
                         // fall through to render this frame
                     } else {
                         if let Some(window) = &self.window {
@@ -1288,9 +1334,18 @@ fn main() {
         .unwrap_or(false);
     if is_intel {
         let monitor_last_activity = app.last_activity.clone();
+        let monitor_in_resize = app.in_resize.clone();
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(1));
+                // If a resize is in progress, skip the hard-exit.
+                // The 3-4 second post-reinit hang on Intel Iris Xe
+                // is expected during resize; the monitor thread
+                // must not kill the process while the deferred
+                // handler is recalculating the swapchain.
+                if monitor_in_resize.load(std::sync::atomic::Ordering::Relaxed) {
+                    continue;
+                }
                 let elapsed = monitor_last_activity
                     .read()
                     .map(|t| t.elapsed())

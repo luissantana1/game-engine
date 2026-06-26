@@ -145,3 +145,55 @@ the Intel-specific retries are skipped.
 non-Intel fast path is shipped based on code review + the fact that
 the Intel path is unchanged. Test on non-Intel hardware before
 relying on the fast path in production.
+
+---
+
+## Graceful resize handling (added 2026-06-26)
+
+**Problem**: when the user maximizes/minimizes the window on Intel
+Iris Xe, the engine's monitor thread was hard-exiting the process
+after 3 seconds. The flow was:
+
+1. `WindowEvent::Resized` fires → `pause_rendering = true`
+2. Deferred handler runs `recreate_swapchain` (soft) or
+   `reinit_after_device_lost` (hard)
+3. `verify_swapchain` calls `acquire_next_image_khr` with `u64::MAX`
+   timeout — Intel driver blocks 3-4 seconds (ignores timeouts)
+4. Monitor thread sees 3s of no activity → `std::process::exit(0)`
+
+The user saw a 3-4 second freeze followed by the process exiting.
+That looked like a "DEVICE_LOST" but was actually the monitor thread
+killing the process during a known hang window.
+
+**Fix**: add an `in_resize: Arc<AtomicBool>` flag to `App`. The
+monitor thread checks this flag and skips its hard-exit when true.
+The flag is set to `true` on `WindowEvent::Resized` and cleared to
+`false` when `verify_swapchain` succeeds.
+
+**Additional hardening**: the deferred resize handler is now wrapped
+in `catch_unwind(AssertUnwindSafe(...))`. If a Vulkan call panics
+during the resize, the process doesn't crash — it stays paused and
+the next resize event will retry.
+
+**Flow after fix**:
+
+1. `WindowEvent::Resized` fires → `pause_rendering = true`,
+   `in_resize = true`
+2. Deferred handler runs `recreate_swapchain` (soft) or
+   `reinit_after_device_lost` (hard)
+3. `verify_swapchain` calls `acquire_next_image_khr` — blocks 3-4s
+   on Intel
+4. Monitor thread checks `in_resize` — sees `true`, skips hard-exit
+5. `verify_swapchain` returns `true` → `pause_rendering = false`,
+   `in_resize = false`, rendering resumes
+6. If `verify_swapchain` returns `false`, stays paused, retries on
+   next `RedrawRequested`
+
+**Lag is acceptable**: the user explicitly requested this. The
+3-4 second freeze on Intel is a known driver bug; we work around it
+by waiting patiently instead of killing the process.
+
+**Files changed**:
+- `crates/engine-core/src/main.rs`: `in_resize: Arc<AtomicBool>`
+  field, set/clear in resize/verify paths, monitor thread checks
+  the flag, deferred handler wrapped in `catch_unwind`.
