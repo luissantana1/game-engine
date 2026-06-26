@@ -21,7 +21,9 @@ use crate::camera::CameraParams;
 use crate::error::RenderError;
 use crate::gui::ImGuiOverlay;
 use crate::light::Light;
-use crate::mesh::{MAX_BONES, MAX_LIGHTS_PER_TILE, MeshData, MeshHandle, TILE_SIZE, TextureHandle, Vertex};
+use crate::mesh::{
+    MAX_BONES, MAX_LIGHTS_PER_TILE, MeshData, MeshHandle, TILE_SIZE, TextureHandle, Vertex,
+};
 
 struct MeshGpuData {
     vertex_buffer: vk::Buffer,
@@ -256,6 +258,15 @@ pub struct Renderer {
     /// loading screen in engine-core to warn the user about
     /// known-problematic GPUs.
     gpu_name: String,
+    /// True if the GPU vendor is Intel (vendor ID 0x8086).
+    /// Used to gate Intel-specific workarounds (monitor thread,
+    /// skip_next_render, reinit_after_device_lost retry).
+    /// On non-Intel GPUs these workarounds are unnecessary and
+    /// add latency.
+    is_intel_gpu: bool,
+    /// PCI vendor ID of the selected GPU (e.g., 0x8086 for Intel,
+    /// 0x10DE for NVIDIA, 0x1002 for AMD). Used in error logs.
+    vendor_id: u32,
     /// Phase 5 (skeletal): bone matrix SSBO + descriptor set.
     /// One global SSBO that the `BoneMatrices` system updates
     /// per frame. All renderables read from the same buffer.
@@ -308,6 +319,8 @@ impl Renderer {
             reinit_attempt_count: 0,
             is_fatal_failure: false,
             gpu_name: String::from("Unknown GPU"),
+            is_intel_gpu: false,
+            vendor_id: 0,
             bone_descriptor_set_layout: vk::DescriptorSetLayout::null(),
             bone_descriptor_set: vk::DescriptorSet::null(),
             bone_ssbo: vk::Buffer::null(),
@@ -504,17 +517,29 @@ impl Renderer {
         // Recovery: try vkDeviceWaitIdle (the driver may have
         // recovered); on success, try recreate_swapchain.
         if !self.is_device_alive {
-            if self.device_lost_retry_frames > 0 {
-                self.device_lost_retry_frames -= 1;
-            } else {
-                // Try to recover
-                let recovered = self.try_recover_from_device_lost(window);
-                if recovered {
-                    eprintln!("INFO: device recovered after DEVICE_LOST");
+            if self.is_intel_gpu {
+                // Intel: aggressive retry path (driver is broken
+                // but can recover with a full reinit).
+                if self.device_lost_retry_frames > 0 {
+                    self.device_lost_retry_frames -= 1;
                 } else {
-                    // Reset counter and try again later
-                    self.device_lost_retry_frames = DEVICE_LOST_RETRY_FRAMES;
+                    // Try to recover
+                    let recovered = self.try_recover_from_device_lost(window);
+                    if recovered {
+                        eprintln!("INFO: device recovered after DEVICE_LOST");
+                    } else {
+                        // Reset counter and try again later
+                        self.device_lost_retry_frames = DEVICE_LOST_RETRY_FRAMES;
+                    }
                 }
+            } else {
+                // Non-Intel: DEVICE_LOST is a fatal hardware failure.
+                // No retry — the GPU is genuinely broken.
+                eprintln!(
+                    "FATAL: DEVICE_LOST on non-Intel GPU (vendor_id=0x{:04x}) — hardware failure, no recovery possible.",
+                    self.vendor_id
+                );
+                self.is_fatal_failure = true;
             }
             return FrameResult {
                 gpu_time_us: 0,
@@ -617,9 +642,7 @@ impl Renderer {
                     };
                 }
                 Err(e) => {
-                    eprintln!(
-                        "WARN: acquire_next_image_khr failed: {e}"
-                    );
+                    eprintln!("WARN: acquire_next_image_khr failed: {e}");
                     self.recreate_swapchain(window).ok();
                     return FrameResult {
                         gpu_time_us: 0,
@@ -1326,8 +1349,13 @@ impl Renderer {
                 .to_str()
                 .unwrap_or("unknown")
                 .to_string();
-            eprintln!("Found GPU: {name}");
+            eprintln!("Found GPU: {name} (vendor_id=0x{:04x})", props.vendor_id);
             self.gpu_name = name;
+            self.vendor_id = props.vendor_id;
+            // Intel vendor ID is 0x8086. Used to gate Intel-specific
+            // workarounds (monitor thread, skip_next_render, reinit
+            // retry) on the broken Intel Iris Xe driver.
+            self.is_intel_gpu = props.vendor_id == 0x8086;
 
             let features = instance.get_physical_device_features(device);
             if Self::get_queue_family_indices(instance, device, self.surface).is_some()
@@ -1542,7 +1570,9 @@ impl Renderer {
             .map_err(|e| RenderError::InitFailed(format!("create_swapchain_khr failed: {e}")))?;
         self.swapchain_images = device
             .get_swapchain_images_khr(self.swapchain)
-            .map_err(|e| RenderError::InitFailed(format!("get_swapchain_images_khr failed: {e}")))?;
+            .map_err(|e| {
+                RenderError::InitFailed(format!("get_swapchain_images_khr failed: {e}"))
+            })?;
         self.images_in_flight = vec![vk::Fence::null(); self.swapchain_images.len()];
         Ok(())
     }
@@ -1931,7 +1961,10 @@ impl Renderer {
         // Initialize the SSBO to identity matrices so a non-skeletal
         // mesh (or one with weights = 0) renders correctly.
         unsafe {
-            let dst = std::slice::from_raw_parts_mut(mapped as *mut cgmath::Matrix4<f32>, MAX_BONES as usize);
+            let dst = std::slice::from_raw_parts_mut(
+                mapped as *mut cgmath::Matrix4<f32>,
+                MAX_BONES as usize,
+            );
             for m in dst.iter_mut() {
                 *m = cgmath::Matrix4::identity();
             }
@@ -3649,6 +3682,15 @@ impl Renderer {
         &self.gpu_name
     }
 
+    /// True if the GPU vendor is Intel (vendor ID 0x8086).
+    /// Used by `engine-core` to gate Intel-specific workarounds
+    /// (monitor thread, skip_next_render, reinit retry).
+    /// On NVIDIA/AMD the fast path is used — no aggressive
+    /// retries, no monitor thread, no post-reinit skip.
+    pub fn is_intel_gpu(&self) -> bool {
+        self.is_intel_gpu
+    }
+
     /// Synchronization check: wait for the GPU to be idle. This
     /// ensures all initialization work is complete before the main
     /// render loop starts. Called from the loading screen. If this
@@ -3882,7 +3924,11 @@ impl Renderer {
             // call after a device reinit can return DEVICE_LOST,
             // re-triggering the cycle. Skip that first acquire and
             // let the driver settle for one frame.
-            self.skip_next_acquire = true;
+            // Only needed on Intel — non-Intel drivers don't have
+            // this bug.
+            if self.is_intel_gpu {
+                self.skip_next_acquire = true;
+            }
             // Track how many times we've successfully reinit'd in
             // a row. If the F11/[] fullscreen cycle re-triggers the
             // device loss repeatedly, the skip_next_acquire flag
@@ -3904,7 +3950,11 @@ impl Renderer {
             // The first acquire_next_image_khr / wait_for_fences
             // after a fresh Intel Iris Xe device blocks for
             // several seconds. The second render is stable.
-            self.skip_next_render = true;
+            // Only needed on Intel — non-Intel drivers don't have
+            // this bug.
+            if self.is_intel_gpu {
+                self.skip_next_render = true;
+            }
 
             eprintln!("INFO: device reinit succeeded");
             true

@@ -395,3 +395,9 @@ crashes and hangs, a diagnostic test was run:
    `pause_rendering` + `verify_swapchain`, `reinit_after_device_lost`,
    `std::process::exit(0)` on fatal failure) are the correct
    mitigation for the Intel driver bugs.
+
+5. **GPU-vendor-gated workarounds** (2026-06-26): the Intel
+   workarounds listed above are now gated on
+   `Renderer::is_intel_gpu()` (vendor ID 0x8086). On NVIDIA/AMD,
+   the engine runs without these workarounds. The animation system
+   is not affected by this gating — it runs the same on all GPUs.

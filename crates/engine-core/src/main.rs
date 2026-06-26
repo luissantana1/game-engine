@@ -14,10 +14,10 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use animation::{Animation, Animator};
-use engine_core::components::AnimatorComponent;
 use cgmath::{Quaternion, Rotation3, Vector3};
 use ecs_core::EntityId;
 use engine_core::args::CliArgs;
+use engine_core::components::AnimatorComponent;
 use engine_core::components::{
     Camera, MeshRef, MoveDir, Player, RenderQueue, Transform, Velocity, register_game_components,
 };
@@ -368,10 +368,7 @@ impl App {
                 client.disconnect();
             }));
             if let Err(e) = result {
-                eprintln!(
-                    "WARN: net_client.disconnect panicked on shutdown: {:?}",
-                    e
-                );
+                eprintln!("WARN: net_client.disconnect panicked on shutdown: {:?}", e);
             }
         }
 
@@ -382,13 +379,12 @@ impl App {
         {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let r = renderer.borrow();
-                unsafe { r.destroy_imgui_overlay(gui); }
+                unsafe {
+                    r.destroy_imgui_overlay(gui);
+                }
             }));
             if let Err(e) = result {
-                eprintln!(
-                    "WARN: ImGui cleanup panicked on shutdown: {:?}",
-                    e
-                );
+                eprintln!("WARN: ImGui cleanup panicked on shutdown: {:?}", e);
             }
         }
 
@@ -396,8 +392,7 @@ impl App {
         // does many device.destroy_* calls that can panic on a
         // bad device)
         if let Some(renderer) = self.renderer.take() {
-            let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(renderer)));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(renderer)));
             if let Err(e) = result {
                 eprintln!("WARN: Renderer drop panicked on shutdown: {:?}", e);
             }
@@ -421,18 +416,21 @@ impl App {
         self.loading_status = "Initializing GPU...".to_string();
         if let Some(ref renderer) = self.renderer {
             let r = renderer.borrow();
-            // Check the GPU vendor via the renderer's name field.
-            // Intel's vendor ID is 0x8086. We use the name as a
-            // simpler heuristic (the renderer exposes the device
-            // name in the startup log).
-            if r.gpu_name().contains("Intel") {
-                self.loading_status = "GPU detected: Intel\n\n\
+            // Use the renderer's is_intel_gpu() (vendor ID 0x8086
+            // check) to decide whether to show the Intel warning.
+            // This is more reliable than string-matching the GPU
+            // name.
+            if r.is_intel_gpu() {
+                self.loading_status = "GPU detected: Intel(R) Iris(R) Xe Graphics\n\n\
                     WARNING: Intel Iris Xe has known driver bugs.\n\
                     Expect occasional hangs and reinit cycles.\n\
-                    The engine includes workarounds."
+                    Workarounds active (monitor thread, skip-next-render)."
                     .to_string();
             } else {
-                self.loading_status = format!("GPU detected: {}\n", r.gpu_name());
+                self.loading_status = format!(
+                    "GPU detected: {}\nMode: standard (no workarounds)",
+                    r.gpu_name()
+                );
             }
             drop(r);
         }
@@ -445,14 +443,11 @@ impl App {
             let mut r = renderer.borrow_mut();
             match r.sync_check() {
                 Ok(()) => {
-                    self.loading_status.push_str(
-                        "Synchronization check: OK\n"
-                    );
+                    self.loading_status.push_str("Synchronization check: OK\n");
                 }
                 Err(e) => {
-                    self.loading_status.push_str(
-                        &format!("Synchronization check: FAILED ({e})\n")
-                    );
+                    self.loading_status
+                        .push_str(&format!("Synchronization check: FAILED ({e})\n"));
                 }
             }
         }
@@ -820,11 +815,11 @@ impl ApplicationHandler for App {
                             self.pause_rendering = false;
                         }
                         Err(_e) => {
-                            eprintln!(
-                                "[resize] recreate_swapchain failed; running full reinit"
-                            );
+                            eprintln!("[resize] recreate_swapchain failed; running full reinit");
                             if r.reinit_after_device_lost(window) {
-                                eprintln!("[resize] full reinit OK; keeping paused for verification");
+                                eprintln!(
+                                    "[resize] full reinit OK; keeping paused for verification"
+                                );
                                 // Keep pause_rendering = true. The
                                 // next render_frame will do a
                                 // verification acquire; if it
@@ -986,26 +981,26 @@ impl ApplicationHandler for App {
                     }
                 }
 
-                    if let Some(ref renderer) = self.renderer {
-                        let mut r = renderer.borrow_mut();
+                if let Some(ref renderer) = self.renderer {
+                    let mut r = renderer.borrow_mut();
 
-                        // Phase 5 (skeletal): evaluate bone matrices
-                        // and upload to the GPU SSBO. Done before
-                        // render_frame so the SSBO has fresh data
-                        // when the frame is drawn. We need a mutable
-                        // borrow of the world (to advance the
-                        // animation time), so we use the session
-                        // directly.
-                        let bone_matrices = if let Some(ref mut session) = self.game_session {
-                            bone_matrices_system(session.world_mut(), FIXED_DT)
-                        } else if let Some(ref mut session) = self.ggrs_session {
-                            bone_matrices_system(session.world_mut(), FIXED_DT)
-                        } else {
-                            Vec::new()
-                        };
-                        if !bone_matrices.is_empty() {
-                            r.update_bone_ssbo(&bone_matrices);
-                        }
+                    // Phase 5 (skeletal): evaluate bone matrices
+                    // and upload to the GPU SSBO. Done before
+                    // render_frame so the SSBO has fresh data
+                    // when the frame is drawn. We need a mutable
+                    // borrow of the world (to advance the
+                    // animation time), so we use the session
+                    // directly.
+                    let bone_matrices = if let Some(ref mut session) = self.game_session {
+                        bone_matrices_system(session.world_mut(), FIXED_DT)
+                    } else if let Some(ref mut session) = self.ggrs_session {
+                        bone_matrices_system(session.world_mut(), FIXED_DT)
+                    } else {
+                        Vec::new()
+                    };
+                    if !bone_matrices.is_empty() {
+                        r.update_bone_ssbo(&bone_matrices);
+                    }
 
                     if let Some(ref mut gui) = self.gui
                         && let Some(window) = &self.window
@@ -1110,21 +1105,20 @@ impl ApplicationHandler for App {
                         // panic is caught, logged, and the frame
                         // is skipped. The engine continues running
                         // instead of exiting with code 1.
-                        let frame_result = match std::panic::catch_unwind(
-                            std::panic::AssertUnwindSafe(|| {
+                        let frame_result =
+                            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 r.render_frame(window, &scene, &camera, self.gui.as_mut())
-                            }),
-                        ) {
-                            Ok(r) => r,
-                            Err(e) => {
-                                eprintln!("WARN: render_frame panicked: {:?}", e);
-                                FrameResult {
-                                    gpu_time_us: 0,
-                                    triangles_drawn: 0,
-                                    draw_calls: 0,
+                            })) {
+                                Ok(r) => r,
+                                Err(e) => {
+                                    eprintln!("WARN: render_frame panicked: {:?}", e);
+                                    FrameResult {
+                                        gpu_time_us: 0,
+                                        triangles_drawn: 0,
+                                        draw_calls: 0,
+                                    }
                                 }
-                            }
-                        };
+                            };
                         self.last_gpu_time_supported = r.gpu_timestamps_supported();
                         self.last_gpu_time_ms = frame_result.gpu_time_us as f32 / 1000.0;
                     }
@@ -1162,7 +1156,8 @@ impl ApplicationHandler for App {
                 // STATUS_ACCESS_VIOLATION (0xc0000005) on Intel.
                 // The catch_unwind around run_app catches any
                 // panic from this exit.
-                if self.frame_start
+                if self
+                    .frame_start
                     .map(|s| s.elapsed() > Duration::from_secs(10))
                     .unwrap_or(false)
                 {
@@ -1230,7 +1225,9 @@ impl ApplicationHandler for App {
             // shutdown.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let r = renderer.borrow();
-                unsafe { r.destroy_imgui_overlay(gui); }
+                unsafe {
+                    r.destroy_imgui_overlay(gui);
+                }
             }));
             if let Err(e) = result {
                 eprintln!("WARN: ImGui cleanup panicked on shutdown: {:?}", e);
@@ -1250,12 +1247,20 @@ fn main() {
     // easy to capture. This hook logs both the message and the
     // location (file:line) for easier debugging.
     std::panic::set_hook(Box::new(|info| {
-        let location = info.location().map(|l| format!("{}:{}", l.file(), l.line()));
-        let message = info.payload().downcast_ref::<&str>()
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()));
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
             .map(|s| s.to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "unknown panic".to_string());
-        eprintln!("PANIC: {} at {}", message, location.unwrap_or_else(|| "unknown".to_string()));
+        eprintln!(
+            "PANIC: {} at {}",
+            message,
+            location.unwrap_or_else(|| "unknown".to_string())
+        );
     }));
 
     let args = CliArgs::parse_or_default();
@@ -1275,22 +1280,30 @@ fn main() {
     // acquire_next_image_khr and wait_for_fences can block
     // indefinitely on a broken device. The monitor thread is the
     // only reliable safety net for this driver bug.
-    let monitor_last_activity = app.last_activity.clone();
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            let elapsed = monitor_last_activity
-                .read()
-                .map(|t| t.elapsed())
-                .unwrap_or_else(|_| std::time::Duration::from_secs(0));
-            if elapsed > std::time::Duration::from_secs(3) {
-                eprintln!(
-                    "WARN: main thread appears stuck ({elapsed:?} since last activity), hard exit."
-                );
-                std::process::exit(0);
+    // Only needed on Intel — NVIDIA/AMD drivers don't have this bug.
+    let is_intel = app
+        .renderer
+        .as_ref()
+        .map(|r| r.borrow().is_intel_gpu())
+        .unwrap_or(false);
+    if is_intel {
+        let monitor_last_activity = app.last_activity.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let elapsed = monitor_last_activity
+                    .read()
+                    .map(|t| t.elapsed())
+                    .unwrap_or_else(|_| std::time::Duration::from_secs(0));
+                if elapsed > std::time::Duration::from_secs(3) {
+                    eprintln!(
+                        "WARN: main thread appears stuck ({elapsed:?} since last activity), hard exit."
+                    );
+                    std::process::exit(0);
+                }
             }
-        }
-    });
+        });
+    }
     // Wrap the entire event loop in catch_unwind. Any panic from
     // anywhere in the main loop (event handlers, frame body,
     // shutdown, Drop chain) is caught here. The PANIC hook

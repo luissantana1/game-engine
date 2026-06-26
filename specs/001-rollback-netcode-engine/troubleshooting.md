@@ -106,3 +106,42 @@ cargo run --bin engine-core
 4. ~~Replace the per-mesh loop in the primary with `cmd_execute_commands`~~
 
 The current attempt (5) already implements all of these plus the additional tutorial pattern changes (everything in secondary, no framebuffer in inheritance).
+
+---
+
+## GPU-vendor-gated workarounds (added 2026-06-26)
+
+As of this commit, all Intel-specific workarounds are gated behind
+`Renderer::is_intel_gpu()` (vendor ID 0x8086 check). On non-Intel GPUs
+(NVIDIA/AMD), the **fast path** is used:
+
+- **No monitor thread** — Intel driver hangs are rare on NVIDIA/AMD.
+  The 3-second watchdog that calls `std::process::exit(0)` is Intel-only.
+- **No `skip_next_render`** — the "first acquire_next_image_khr blocks
+  3s after reinit" bug is Intel-specific. Non-Intel drivers don't
+  have this issue.
+- **No `skip_next_acquire`** — same Intel-specific bug.
+- **No `reinit_after_device_lost` retry** — on non-Intel, `DEVICE_LOST`
+  indicates a real hardware failure, not a recoverable driver bug.
+  The code sets `is_fatal_failure = true` and logs the vendor ID.
+- **`pause_rendering` + `verify_swapchain`** — still used (debouncing
+  is helpful on all GPUs, not just Intel).
+- **Loading screen** — still shown, but text changes:
+  - Intel: "WARNING: Intel Iris Xe has known driver bugs.
+    Workarounds active (monitor thread, skip-next-render)."
+  - Non-Intel: "Mode: standard (no workarounds)"
+
+The Intel path is **unchanged** (regression-safe). The non-Intel path
+is **conservative** — basic error handling is still in place, only
+the Intel-specific retries are skipped.
+
+**Files changed**:
+- `crates/rend3/src/renderer.rs`: `is_intel_gpu` + `vendor_id` fields,
+  `is_intel_gpu()` method, gates in `render_frame` and `reinit_after_device_lost`.
+- `crates/engine-core/src/main.rs`: monitor thread spawn gated on
+  `is_intel_gpu()`, loading screen text updated.
+
+**Note**: this change has only been tested on Intel Iris Xe. The
+non-Intel fast path is shipped based on code review + the fact that
+the Intel path is unchanged. Test on non-Intel hardware before
+relying on the fast path in production.
