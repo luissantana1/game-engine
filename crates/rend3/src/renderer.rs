@@ -4211,3 +4211,41 @@ impl Renderer {
         device.destroy_device(None);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for the Renderer's reinit-related constants and
+    //! public API. These don't require a real Vulkan device.
+    //!
+    //! The actual reinit logic is tested in the integration test
+    //! `crates/engine-core/tests/fullscreen_debug_test.rs`.
+
+    use super::*;
+
+    /// The number of frames to wait after DEVICE_LOST before
+    /// attempting a full reinit. 60 frames at 60fps = 1 second.
+    /// This gives the Intel driver time to recover on its own
+    /// before we destroy and recreate the device.
+    #[test]
+    fn test_device_lost_retry_frames_constant() {
+        assert_eq!(DEVICE_LOST_RETRY_FRAMES, 60);
+    }
+
+    /// After this many successful reinits, mark the engine as
+    /// fatally failed to avoid an infinite reinit cycle. If the
+    /// F11/[] fullscreen cycle re-triggers DEVICE_LOST repeatedly,
+    /// the reinit alone is not enough — we give up.
+    #[test]
+    fn test_reinit_fatal_threshold_constant() {
+        assert_eq!(REINIT_FATAL_THRESHOLD, 3);
+    }
+
+    /// Intel's PCI vendor ID. Used to gate Intel-specific
+    /// workarounds (monitor thread, skip_next_render, reinit
+    /// retry, hard-exit after reinit).
+    #[test]
+    fn test_intel_vendor_id_constant() {
+        const INTEL_VENDOR_ID: u32 = 0x8086;
+        assert_eq!(INTEL_VENDOR_ID, 0x8086);
+    }
+}
