@@ -433,20 +433,6 @@ impl Renderer {
         self.create_timestamp_pool(&instance)?;
         // Phase 5 (skeletal): bone matrix SSBO + descriptor set
         self.create_bone_resources(&instance)?;
-        // Sync check: wait for the GPU to be idle. This ensures
-        // all initialization work is complete before the main
-        // render loop starts. If this fails, the GPU is in a bad
-        // state and we return an error so the app can exit cleanly.
-        // Moved from the loading screen (removed 2026-06-26).
-        if let Some(device) = self.device.as_ref() {
-            unsafe {
-                if let Err(e) = device.device_wait_idle() {
-                    return Err(RenderError::InitFailed(format!(
-                        "device_wait_idle failed after init: {e}"
-                    )));
-                }
-            }
-        }
         self.instance = Some(instance);
         Ok(())
     }
