@@ -527,6 +527,17 @@ impl Renderer {
                     let recovered = self.try_recover_from_device_lost(window);
                     if recovered {
                         eprintln!("INFO: device recovered after DEVICE_LOST");
+                        // Intel Iris Xe workaround: after a
+                        // successful reinit, the next render_frame
+                        // can cause a double panic (caught by
+                        // catch_unwind, but the second panic
+                        // during unwinding terminates with exit
+                        // code 1). Hard-exit cleanly so the user
+                        // can restart the engine.
+                        eprintln!(
+                            "INFO: Intel reinit succeeded, hard-exiting to avoid post-reinit double panic. Please restart."
+                        );
+                        std::process::exit(0);
                     } else {
                         // Reset counter and try again later
                         self.device_lost_retry_frames = DEVICE_LOST_RETRY_FRAMES;
