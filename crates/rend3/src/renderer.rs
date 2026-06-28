@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::mem::size_of;
+use std::time::Instant;
 
 use cgmath::{Matrix4, SquareMatrix};
 use vulkanalia::loader::{LIBRARY, LibloadingLoader};
@@ -455,15 +456,21 @@ impl Renderer {
         unsafe {
             let device = self.device.as_ref().unwrap().clone();
             let instance = self.instance.as_ref().unwrap().clone();
+            let rs_start = Instant::now();
             if let Err(e) = device.device_wait_idle() {
                 eprintln!(
-                    "WARN: device_wait_idle failed: {e} (device lost; will retry in {} frames)",
-                    DEVICE_LOST_RETRY_FRAMES
+                    "WARN: device_wait_idle failed: {e} (device lost; will retry in {} frames, took {:.3}s)",
+                    DEVICE_LOST_RETRY_FRAMES,
+                    rs_start.elapsed().as_secs_f32()
                 );
                 self.is_device_alive = false;
                 self.device_lost_retry_frames = DEVICE_LOST_RETRY_FRAMES;
                 return Err(RenderError::InitFailed(format!("Device lost: {e}")));
             }
+            eprintln!(
+                "DEBUG: recreate_swapchain: device_wait_idle took {:.3}s",
+                rs_start.elapsed().as_secs_f32()
+            );
             self.destroy_swapchain_objects(&device);
             self.destroy_light_cull_buffers(&device);
             self.destroy_timestamp_pool(&device);
@@ -512,37 +519,20 @@ impl Renderer {
                 draw_calls: 0,
             };
         }
-        // Step 4 (full): if the device was lost, decrement the retry
-        // counter and (when it reaches zero) attempt to recover.
-        // Recovery: try vkDeviceWaitIdle (the driver may have
-        // recovered); on success, try recreate_swapchain.
+        // Step 4 (full): if the device was lost, hard-exit on Intel.
+        // The Intel Iris Xe driver has a global lock that blocks the
+        // entire process when `acquire_next_image_khr` hangs (it
+        // ignores Vulkan timeouts). The thread+timeout approach
+        // doesn't work because `recv_timeout` never fires (the main
+        // thread is never scheduled while the driver holds the lock).
+        // The only reliable fix: hard-exit immediately when
+        // DEVICE_LOST occurs on Intel. The user restarts the engine.
         if !self.is_device_alive {
             if self.is_intel_gpu {
-                // Intel: aggressive retry path (driver is broken
-                // but can recover with a full reinit).
-                if self.device_lost_retry_frames > 0 {
-                    self.device_lost_retry_frames -= 1;
-                } else {
-                    // Try to recover
-                    let recovered = self.try_recover_from_device_lost(window);
-                    if recovered {
-                        eprintln!("INFO: device recovered after DEVICE_LOST");
-                        // Intel Iris Xe workaround: after a
-                        // successful reinit, the next render_frame
-                        // can cause a double panic (caught by
-                        // catch_unwind, but the second panic
-                        // during unwinding terminates with exit
-                        // code 1). Hard-exit cleanly so the user
-                        // can restart the engine.
-                        eprintln!(
-                            "INFO: Intel reinit succeeded, hard-exiting to avoid post-reinit double panic. Please restart."
-                        );
-                        std::process::exit(0);
-                    } else {
-                        // Reset counter and try again later
-                        self.device_lost_retry_frames = DEVICE_LOST_RETRY_FRAMES;
-                    }
-                }
+                eprintln!(
+                    "FATAL: DEVICE_LOST on Intel Iris Xe — hard-exiting. The Intel driver has a global lock that blocks the process when acquire_next_image_khr hangs. Please restart the engine."
+                );
+                std::process::exit(0);
             } else {
                 // Non-Intel: DEVICE_LOST is a fatal hardware failure.
                 // No retry — the GPU is genuinely broken.
@@ -581,6 +571,7 @@ impl Renderer {
             // (acquire_next_image_khr blocked for 91 seconds
             // despite a 1s timeout). The 10-second watchdog in
             // the main loop is the actual safety net for hangs.
+            let wf_start = Instant::now();
             if let Err(e) = device.wait_for_fences(&[in_flight_fence], true, u64::MAX) {
                 eprintln!("WARN: wait_for_fences failed: {e}");
                 return FrameResult {
@@ -589,6 +580,10 @@ impl Renderer {
                     draw_calls: 0,
                 };
             }
+            eprintln!(
+                "DEBUG: render_frame: wait_for_fences took {:.3}s",
+                wf_start.elapsed().as_secs_f32()
+            );
 
             // Intel Iris Xe driver bug workaround: after a successful
             // reinit, the first acquire_next_image_khr call can
@@ -636,6 +631,7 @@ impl Renderer {
             // (verified: acquire_next_image_khr blocked for 91
             // seconds despite a 1s timeout). The 10-second
             // watchdog in the main loop is the actual safety net.
+            let an_start = Instant::now();
             let image_index = match device.acquire_next_image_khr(
                 self.swapchain,
                 u64::MAX,
@@ -644,7 +640,10 @@ impl Renderer {
             ) {
                 Ok((idx, _)) => idx as usize,
                 Err(vk::ErrorCode::OUT_OF_DATE_KHR) | Err(vk::ErrorCode::DEVICE_LOST) => {
-                    eprintln!("WARN: swapchain error, recreating");
+                    eprintln!(
+                        "WARN: swapchain error, recreating (acquire took {:.3}s)",
+                        an_start.elapsed().as_secs_f32()
+                    );
                     self.recreate_swapchain(window).ok();
                     return FrameResult {
                         gpu_time_us: 0,
@@ -653,7 +652,10 @@ impl Renderer {
                     };
                 }
                 Err(e) => {
-                    eprintln!("WARN: acquire_next_image_khr failed: {e}");
+                    eprintln!(
+                        "WARN: acquire_next_image_khr failed: {e} (took {:.3}s)",
+                        an_start.elapsed().as_secs_f32()
+                    );
                     self.recreate_swapchain(window).ok();
                     return FrameResult {
                         gpu_time_us: 0,
@@ -662,6 +664,11 @@ impl Renderer {
                     };
                 }
             };
+            eprintln!(
+                "DEBUG: render_frame: acquire_next_image_khr took {:.3}s (image_index={})",
+                an_start.elapsed().as_secs_f32(),
+                image_index
+            );
 
             let image_in_flight = self.images_in_flight[image_index];
             if !image_in_flight.is_null()
@@ -1086,6 +1093,7 @@ impl Renderer {
                 .command_buffers(&cmd_bufs)
                 .signal_semaphores(signal_semaphores);
 
+            let qs_start = Instant::now();
             if let Err(e) =
                 device.queue_submit(self.graphics_queue, &[submit_info], in_flight_fence)
             {
@@ -1096,6 +1104,10 @@ impl Renderer {
                     draw_calls: 0,
                 };
             }
+            eprintln!(
+                "DEBUG: render_frame: queue_submit took {:.3}s",
+                qs_start.elapsed().as_secs_f32()
+            );
 
             let swapchains = [self.swapchain];
             let image_indices = [image_index as u32];
@@ -1104,16 +1116,26 @@ impl Renderer {
                 .swapchains(&swapchains)
                 .image_indices(&image_indices);
 
+            let qp_start = Instant::now();
             match device.queue_present_khr(self.present_queue, &present_info) {
                 Ok(vk::SuccessCode::SUBOPTIMAL_KHR)
                 | Err(vk::ErrorCode::OUT_OF_DATE_KHR)
                 | Err(vk::ErrorCode::DEVICE_LOST) => {
+                    eprintln!(
+                        "DEBUG: render_frame: queue_present_khr returned SUBOPTIMAL/OUT_OF_DATE/DEVICE_LOST after {:.3}s",
+                        qp_start.elapsed().as_secs_f32()
+                    );
                     self.recreate_swapchain(window).ok();
                 }
                 Err(e) => {
                     eprintln!("WARN: Unhandled present error: {e}");
                 }
-                _ => {}
+                _ => {
+                    eprintln!(
+                        "DEBUG: render_frame: queue_present_khr OK after {:.3}s",
+                        qp_start.elapsed().as_secs_f32()
+                    );
+                }
             }
 
             self.current_frame = (self.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
@@ -3655,11 +3677,16 @@ impl Renderer {
             // semaphore. NOTE: the Intel driver IGNORES timeouts,
             // so u64::MAX is used. The 10-second watchdog in
             // the main loop is the actual safety net.
+            let vs_start = Instant::now();
             let in_flight_fence = self.in_flight_fences[self.current_frame];
             if device
                 .wait_for_fences(&[in_flight_fence], true, u64::MAX)
                 .is_err()
             {
+                eprintln!(
+                    "DEBUG: verify_swapchain: wait_for_fences failed after {:.3}s",
+                    vs_start.elapsed().as_secs_f32()
+                );
                 return false;
             }
             match device.acquire_next_image_khr(
@@ -3669,10 +3696,20 @@ impl Renderer {
                 vk::Fence::null(),
             ) {
                 Ok((_idx, _suboptimal)) => {
+                    eprintln!(
+                        "DEBUG: verify_swapchain: OK after {:.3}s",
+                        vs_start.elapsed().as_secs_f32()
+                    );
                     // Success! The swapchain is stable.
                     true
                 }
-                Err(_) => false,
+                Err(e) => {
+                    eprintln!(
+                        "DEBUG: verify_swapchain: acquire_next_image_khr failed ({e}) after {:.3}s",
+                        vs_start.elapsed().as_secs_f32()
+                    );
+                    false
+                }
             }
         }
     }
@@ -3732,6 +3769,7 @@ impl Renderer {
     /// a transient state) after a window resize.
     ///
     /// Returns `true` if recovery succeeded, `false` otherwise.
+    #[allow(dead_code)]
     fn try_recover_from_device_lost(&mut self, window: &Window) -> bool {
         self.reinit_after_device_lost(window)
     }
@@ -3754,8 +3792,10 @@ impl Renderer {
     /// 5. Marks the device as alive
     ///
     /// Returns `true` on success, `false` if reinit failed.
+    #[allow(dead_code)]
     pub fn reinit_after_device_lost(&mut self, window: &Window) -> bool {
-        eprintln!("INFO: attempting full device reinit after DEVICE_LOST");
+        let reinit_start = Instant::now();
+        eprintln!("INFO: attempting full device reinit after DEVICE_LOST (t=0.00s)");
 
         // We need a clone of the instance for reinit. The instance
         // is still valid (only the logical device was lost).
@@ -3767,20 +3807,47 @@ impl Renderer {
             }
         };
 
+        // Helper macro to print step start + elapsed time when step finishes.
+        // On error, log and return false (reinit failed).
+        macro_rules! reinit_step {
+            ($n:literal, $name:literal, $body:block) => {{
+                let step_start = Instant::now();
+                eprintln!(
+                    "[reinit] step {}/28: {} (t={:.2}s)",
+                    $n,
+                    $name,
+                    reinit_start.elapsed().as_secs_f32()
+                );
+                let result = $body;
+                eprintln!(
+                    "[reinit] step {}/28: {} done in {:.2}s (t={:.2}s)",
+                    $n,
+                    $name,
+                    step_start.elapsed().as_secs_f32(),
+                    reinit_start.elapsed().as_secs_f32()
+                );
+                if let Err(ref e) = result {
+                    eprintln!("WARN: reinit step {}/28 failed: {e:?}", $n);
+                    return false;
+                }
+            }};
+        }
+
         unsafe {
             // Step 1: destroy all device-dependent resources and
             // the logical device itself.
-            eprintln!("[reinit] step 1/28: cleanup + destroy_device");
-            if let Some(device) = self.device.take() {
-                let _ = device.device_wait_idle();
-                self.cleanup(&device, &instance);
-                // device is consumed by cleanup which calls
-                // device.destroy_device(None) at the end.
-                drop(device);
-            }
+            reinit_step!(1, "cleanup + destroy_device", {
+                if let Some(device) = self.device.take() {
+                    let _ = device.device_wait_idle();
+                    self.cleanup(&device, &instance);
+                    // device is consumed by cleanup which calls
+                    // device.destroy_device(None) at the end.
+                    drop(device);
+                }
+                Ok::<(), RenderError>(())
+            });
 
             // Step 2: create a new logical device.
-            eprintln!("[reinit] step 2/28: create_logical_device");
             self.device = match self.create_logical_device(&instance) {
                 Ok(d) => Some(d),
                 Err(e) => {
@@ -3791,142 +3858,82 @@ impl Renderer {
 
             // Step 3: re-run the device-dependent parts of init.
             // These mirror the order in `init`.
-            eprintln!("[reinit] step 3/28: create_pipeline_cache");
-            if let Err(e) = self.create_pipeline_cache() {
-                eprintln!("WARN: reinit failed at create_pipeline_cache: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 4/28: create_swapchain");
-            if let Err(e) = self.create_swapchain(window, &instance) {
-                eprintln!("WARN: reinit failed at create_swapchain: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 5/28: create_swapchain_image_views");
-            if let Err(e) = self.create_swapchain_image_views() {
-                eprintln!("WARN: reinit failed at create_swapchain_image_views: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 6/28: create_render_pass");
-            if let Err(e) = self.create_render_pass(&instance) {
-                eprintln!("WARN: reinit failed at create_render_pass: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 7/28: create_shadow_render_pass");
-            if let Err(e) = self.create_shadow_render_pass() {
-                eprintln!("WARN: reinit failed at create_shadow_render_pass: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 8/28: create_descriptor_set_layout");
-            if let Err(e) = self.create_descriptor_set_layout() {
-                eprintln!("WARN: reinit failed at create_descriptor_set_layout: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 9/28: create_compute_pipeline");
-            if let Err(e) = self.create_compute_pipeline() {
-                eprintln!("WARN: reinit failed at create_compute_pipeline: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 10/28: create_light_cull_buffers");
-            if let Err(e) = self.create_light_cull_buffers(&instance) {
-                eprintln!("WARN: reinit failed at create_light_cull_buffers: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 11/28: create_pipeline");
-            if let Err(e) = self.create_pipeline() {
-                eprintln!("WARN: reinit failed at create_pipeline: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 12/28: create_shadow_pipeline");
-            if let Err(e) = self.create_shadow_pipeline() {
-                eprintln!("WARN: reinit failed at create_shadow_pipeline: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 13/28: create_command_pool");
-            if let Err(e) = self.create_command_pool(&instance) {
-                eprintln!("WARN: reinit failed at create_command_pool: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 14/28: create_depth_objects");
-            if let Err(e) = self.create_depth_objects(&instance) {
-                eprintln!("WARN: reinit failed at create_depth_objects: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 15/28: create_msaa_color_objects");
-            if let Err(e) = self.create_msaa_color_objects(&instance) {
-                eprintln!("WARN: reinit failed at create_msaa_color_objects: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 16/28: create_shadow_map_resources");
-            if let Err(e) = self.create_shadow_map_resources(&instance) {
-                eprintln!("WARN: reinit failed at create_shadow_map_resources: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 17/28: create_framebuffers");
-            if let Err(e) = self.create_framebuffers() {
-                eprintln!("WARN: reinit failed at create_framebuffers: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 18/28: create_shadow_framebuffer");
-            if let Err(e) = self.create_shadow_framebuffer() {
-                eprintln!("WARN: reinit failed at create_shadow_framebuffer: {e:?}");
-                return false;
-            }
+            reinit_step!(3, "create_pipeline_cache", { self.create_pipeline_cache() });
+            reinit_step!(4, "create_swapchain", {
+                self.create_swapchain(window, &instance)
+            });
+            reinit_step!(5, "create_swapchain_image_views", {
+                self.create_swapchain_image_views()
+            });
+            reinit_step!(6, "create_render_pass", {
+                self.create_render_pass(&instance)
+            });
+            reinit_step!(7, "create_shadow_render_pass", {
+                self.create_shadow_render_pass()
+            });
+            reinit_step!(8, "create_descriptor_set_layout", {
+                self.create_descriptor_set_layout()
+            });
+            reinit_step!(9, "create_compute_pipeline", {
+                self.create_compute_pipeline()
+            });
+            reinit_step!(10, "create_light_cull_buffers", {
+                self.create_light_cull_buffers(&instance)
+            });
+            reinit_step!(11, "create_pipeline", { self.create_pipeline() });
+            reinit_step!(12, "create_shadow_pipeline", {
+                self.create_shadow_pipeline()
+            });
+            reinit_step!(13, "create_command_pool", {
+                self.create_command_pool(&instance)
+            });
+            reinit_step!(14, "create_depth_objects", {
+                self.create_depth_objects(&instance)
+            });
+            reinit_step!(15, "create_msaa_color_objects", {
+                self.create_msaa_color_objects(&instance)
+            });
+            reinit_step!(16, "create_shadow_map_resources", {
+                self.create_shadow_map_resources(&instance)
+            });
+            reinit_step!(17, "create_framebuffers", { self.create_framebuffers() });
+            reinit_step!(18, "create_shadow_framebuffer", {
+                self.create_shadow_framebuffer()
+            });
             // Re-upload the default cube mesh. This is the only
             // mesh we have in our demo; production code would also
             // re-upload user meshes here.
-            eprintln!("[reinit] step 19/28: upload_default_cube");
-            if let Err(e) = self.upload_default_cube(&instance) {
-                eprintln!("WARN: reinit failed at upload_default_cube: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 20/28: create_texture_sampler");
-            if let Err(e) = self.create_texture_sampler() {
-                eprintln!("WARN: reinit failed at create_texture_sampler: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 21/28: create_default_texture");
-            if let Err(e) = self.create_default_texture(&instance) {
-                eprintln!("WARN: reinit failed at create_default_texture: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 22/28: create_scene_uniform_buffer");
-            if let Err(e) = self.create_scene_uniform_buffer(&instance) {
-                eprintln!("WARN: reinit failed at create_scene_uniform_buffer: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 23/28: create_descriptor_pool");
-            if let Err(e) = self.create_descriptor_pool() {
-                eprintln!("WARN: reinit failed at create_descriptor_pool: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 24/28: create_descriptor_set");
-            if let Err(e) = self.create_descriptor_set() {
-                eprintln!("WARN: reinit failed at create_descriptor_set: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 25/27: create_command_pools");
-            if let Err(e) = self.create_command_pools(&instance) {
-                eprintln!("WARN: reinit failed at create_command_pools: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 26/27: create_sync_objects");
-            if let Err(e) = self.create_sync_objects() {
-                eprintln!("WARN: reinit failed at create_sync_objects: {e:?}");
-                return false;
-            }
-            eprintln!("[reinit] step 27/27: create_timestamp_pool");
-            if let Err(e) = self.create_timestamp_pool(&instance) {
-                eprintln!("WARN: reinit failed at create_timestamp_pool: {e:?}");
-                return false;
-            }
+            reinit_step!(19, "upload_default_cube", {
+                self.upload_default_cube(&instance)
+            });
+            reinit_step!(20, "create_texture_sampler", {
+                self.create_texture_sampler()
+            });
+            reinit_step!(21, "create_default_texture", {
+                self.create_default_texture(&instance)
+            });
+            reinit_step!(22, "create_scene_uniform_buffer", {
+                self.create_scene_uniform_buffer(&instance)
+            });
+            reinit_step!(23, "create_descriptor_pool", {
+                self.create_descriptor_pool()
+            });
+            reinit_step!(24, "create_descriptor_set", {
+                self.create_descriptor_set()
+            });
+            reinit_step!(25, "create_command_pools", {
+                self.create_command_pools(&instance)
+            });
+            reinit_step!(26, "create_sync_objects", { self.create_sync_objects() });
+            reinit_step!(27, "create_timestamp_pool", {
+                self.create_timestamp_pool(&instance)
+            });
             // Phase 5 (skeletal): bone matrix SSBO + descriptor set
             // must be recreated after device loss, otherwise
             // update_bone_ssbo / bind_bone_descriptor use stale handles.
-            eprintln!("[reinit] step 28/28: create_bone_resources");
-            if let Err(e) = self.create_bone_resources(&instance) {
-                eprintln!("WARN: reinit failed at create_bone_resources: {e:?}");
-                return false;
-            }
+            reinit_step!(28, "create_bone_resources", {
+                self.create_bone_resources(&instance)
+            });
 
             // Mark the device as alive and clear the retry counter.
             self.is_device_alive = true;
@@ -3967,7 +3974,10 @@ impl Renderer {
                 self.skip_next_render = true;
             }
 
-            eprintln!("INFO: device reinit succeeded");
+            eprintln!(
+                "INFO: device reinit succeeded (took {:.2}s)",
+                reinit_start.elapsed().as_secs_f32()
+            );
             true
         }
     }
