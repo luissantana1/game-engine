@@ -11,11 +11,13 @@ use rend3::camera::CameraMode;
 /// to the ECS world. See
 /// `specs/005-animation-system/spec-animation-system.md` section
 /// 3 for the contract.
+#[cfg(feature = "animation")]
 #[derive(Debug, Clone)]
 pub struct AnimatorComponent {
     pub animator: animation::Animator,
 }
 
+#[cfg(feature = "animation")]
 impl Default for AnimatorComponent {
     fn default() -> Self {
         Self {
@@ -27,22 +29,25 @@ impl Default for AnimatorComponent {
 /// Phase 5 (skeletal): ECS wrapper around `animation::SkeletalMesh`.
 /// Used by the per-frame `bone_matrices_system` in `systems.rs`
 /// to evaluate bone matrices and upload them to the GPU SSBO.
+#[cfg(feature = "animation")]
 #[derive(Debug, Clone)]
 pub struct SkeletalMeshComponent {
     pub skeletal: animation::SkeletalMesh,
-    /// Animation to drive each bone. The current implementation
-    /// uses one Animation and applies it to all bones. A future
-    /// enhancement would have per-bone animations.
-    pub bone_animation: animation::Animation,
-    /// Playback time for the bone animation.
+    /// Per-bone animations. `Vec` length must match `skeletal.bone_count`.
+    /// `Some(anim)` = drive this bone with `anim`. `None` = rest pose
+    /// (identity, no movement). If the Vec is empty, all bones stay at
+    /// rest pose.
+    pub bone_animations: Vec<Option<animation::Animation>>,
+    /// Playback time for all bone animations.
     pub time: f32,
 }
 
+#[cfg(feature = "animation")]
 impl Default for SkeletalMeshComponent {
     fn default() -> Self {
         Self {
             skeletal: animation::SkeletalMesh::new(),
-            bone_animation: animation::Animation::default(),
+            bone_animations: Vec::new(),
             time: 0.0,
         }
     }
@@ -115,6 +120,7 @@ pub struct MeshRef {
     pub base_color: [f32; 4],
     pub metallic: f32,
     pub roughness: f32,
+    pub base_color_texture: Option<u64>,
 }
 
 impl Default for MeshRef {
@@ -124,6 +130,7 @@ impl Default for MeshRef {
             base_color: [1.0, 1.0, 1.0, 1.0],
             metallic: 0.0,
             roughness: 0.5,
+            base_color_texture: None,
         }
     }
 }
@@ -171,13 +178,15 @@ pub fn register_game_components(registry: &mut rollback_net::registry::RollbackR
     // synced transform is what other peers see. Registering Animator
     // means any peer-side playback drift (different dt, paused
     // sessions) is also detected by the rollback desync check.
-    registry.register_with_clone::<AnimatorComponent>();
-    registry.register_default_checksum::<AnimatorComponent>();
-
-    // Phase 5 (skeletal): SkeletalMeshComponent drives the bone
-    // matrix SSBO. Registered so peer rollback can sync bone state.
-    registry.register_with_clone::<SkeletalMeshComponent>();
-    registry.register_default_checksum::<SkeletalMeshComponent>();
+    #[cfg(feature = "animation")]
+    {
+        registry.register_with_clone::<AnimatorComponent>();
+        registry.register_default_checksum::<AnimatorComponent>();
+        // Phase 5 (skeletal): SkeletalMeshComponent drives the bone
+        // matrix SSBO. Registered so peer rollback can sync bone state.
+        registry.register_with_clone::<SkeletalMeshComponent>();
+        registry.register_default_checksum::<SkeletalMeshComponent>();
+    }
 }
 
 #[cfg(test)]
@@ -210,6 +219,7 @@ mod tests {
         assert_eq!(m.mesh_handle, rend3::renderer::DEFAULT_CUBE_HANDLE);
     }
 
+    #[cfg(feature = "animation")]
     #[test]
     fn test_animator_component_default_has_empty_animator() {
         let c = AnimatorComponent::default();
@@ -219,6 +229,7 @@ mod tests {
         assert_eq!(c.animator.player.time, 0.0);
     }
 
+    #[cfg(feature = "animation")]
     #[test]
     fn test_register_game_components_includes_animator() {
         use rollback_net::registry::RollbackRegistry;

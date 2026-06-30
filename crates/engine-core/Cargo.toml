@@ -10,7 +10,7 @@ rollback-net = { path = "../rollback-net" }
 ecs-core = { path = "../ecs-core" }
 asset-pipe = { path = "../asset-pipe" }
 mod-loader = { path = "../mod-loader" }
-animation = { path = "../animation" }
+animation = { path = "../animation", optional = true }
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -20,6 +20,11 @@ imgui = { version = "0.12", features = ["docking"] }
 clap = { version = "4", features = ["derive"] }
 futures = { version = "0.3", features = ["thread-pool"] }
 matchbox_socket = { version = "0.14", features = ["ggrs"] }
+
+[features]
+default = ["animation"]
+# Gates AnimatorComponent, animation_system, and bone state.
+animation = ["dep:animation"]
 
 [dev-dependencies]
 tempfile = "3"

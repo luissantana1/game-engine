@@ -532,7 +532,7 @@ impl Renderer {
                 eprintln!(
                     "FATAL: DEVICE_LOST on Intel Iris Xe — hard-exiting. The Intel driver has a global lock that blocks the process when acquire_next_image_khr hangs. Please restart the engine."
                 );
-                std::process::exit(0);
+                    std::process::exit(102);
             } else {
                 // Non-Intel: DEVICE_LOST is a fatal hardware failure.
                 // No retry — the GPU is genuinely broken.
@@ -2239,7 +2239,7 @@ impl Renderer {
             .polygon_mode(vk::PolygonMode::FILL)
             .line_width(1.0)
             .cull_mode(vk::CullModeFlags::BACK)
-            .front_face(vk::FrontFace::CLOCKWISE)
+            .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .depth_bias_enable(false);
 
         let msaa_raster_samples = if MSAA_ENABLED {
@@ -2400,7 +2400,7 @@ impl Renderer {
             .polygon_mode(vk::PolygonMode::FILL)
             .line_width(1.0)
             .cull_mode(vk::CullModeFlags::BACK)
-            .front_face(vk::FrontFace::CLOCKWISE)
+            .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .depth_bias_enable(true)
             .depth_bias_constant_factor(1.25)
             .depth_bias_slope_factor(1.75);
@@ -3737,6 +3737,10 @@ impl Renderer {
     /// retries, no monitor thread, no post-reinit skip.
     pub fn is_intel_gpu(&self) -> bool {
         self.is_intel_gpu
+    }
+
+    pub fn instance(&self) -> Option<&Instance> {
+        self.instance.as_ref()
     }
 
     /// Synchronization check: wait for the GPU to be idle. This

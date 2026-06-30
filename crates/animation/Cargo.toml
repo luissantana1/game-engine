@@ -4,10 +4,10 @@ version.workspace = true
 edition.workspace = true
 
 [features]
-default = []
+default = ["skeletal"]
 # Phase 5 (skeletal): bone matrices, MAX_BONES cap, SkeletalMesh type,
-# evaluate_bone_transforms. Off by default until the renderer
-# integration lands (A12.3-5 in integration.md).
+# evaluate_bone_transforms. On by default; disable to drop the
+# rendering integration dependency (bone SSBO, skinning shader).
 skeletal = []
 
 [dependencies]

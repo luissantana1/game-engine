@@ -35,6 +35,8 @@ pub struct SkeletalMesh {
     pub bone_count: u32,
     pub bone_matrices: Vec<Matrix4<f32>>,
     pub inverse_bind_poses: Vec<Matrix4<f32>>,
+    pub bone_parents: Vec<Option<usize>>,
+    pub bone_bind_locals: Vec<Matrix4<f32>>,
 }
 
 impl SkeletalMesh {
@@ -44,6 +46,8 @@ impl SkeletalMesh {
             bone_count: 0,
             bone_matrices: Vec::new(),
             inverse_bind_poses: Vec::new(),
+            bone_parents: Vec::new(),
+            bone_bind_locals: Vec::new(),
         }
     }
 
@@ -54,11 +58,40 @@ impl SkeletalMesh {
     /// Returns `AnimationError::TooManyBones(n)` if adding this bone
     /// would exceed `MAX_BONES`.
     pub fn add_bone(&mut self, inverse_bind_pose: Matrix4<f32>) -> Result<(), AnimationError> {
+        self.add_bone_with_parent(inverse_bind_pose, None)
+    }
+
+    /// Add a bone with a parent index. If `parent` is `None`, this is a root bone.
+    pub fn add_bone_with_parent(
+        &mut self,
+        inverse_bind_pose: Matrix4<f32>,
+        parent: Option<usize>,
+    ) -> Result<(), AnimationError> {
         if self.bone_count >= MAX_BONES {
             return Err(AnimationError::TooManyBones(self.bone_count + 1));
         }
+        // bind_local = parent_IBM * inv(IBM). For root: bind_local = inv(IBM).
+        let bind_local = match parent {
+            Some(pi) => {
+                let parent_ibm = self.inverse_bind_poses.get(pi).copied().unwrap_or(Matrix4::identity());
+                let inv = inverse_bind_pose.invert().unwrap_or_else(|| {
+                    tracing::warn!(
+                        "IBM for bone (parent={}) is non-invertible, falling back to identity",
+                        pi
+                    );
+                    Matrix4::identity()
+                });
+                parent_ibm * inv
+            }
+            None => inverse_bind_pose.invert().unwrap_or_else(|| {
+                tracing::warn!("IBM for root bone is non-invertible, falling back to identity");
+                Matrix4::identity()
+            }),
+        };
         self.bone_matrices.push(Matrix4::identity());
         self.inverse_bind_poses.push(inverse_bind_pose);
+        self.bone_parents.push(parent);
+        self.bone_bind_locals.push(bind_local);
         self.bone_count += 1;
         Ok(())
     }
@@ -91,12 +124,30 @@ impl SkeletalMesh {
             ));
         }
         let mut out = Vec::with_capacity(self.bone_count as usize);
+        let mut world_transforms: Vec<Option<Matrix4<f32>>> = vec![None; self.bone_count as usize];
         for (i, (anim, t)) in animations.iter().zip(times.iter()).enumerate() {
-            let m = anim.evaluate(*t);
-            // Compose with inverse bind pose to get the world-space
-            // bone transform for skinning. The shader does the
-            // weighted sum of these per-vertex.
-            out.push(m * self.inverse_bind_poses[i]);
+            // Compute the bone's LOCAL transform.
+            // For animated bones: use the animation evaluator.
+            // For un-animated bones: use the pre-computed bind-local
+            // (the bone's rest pose relative to its parent).
+            let local = if anim.is_empty() {
+                self.bone_bind_locals.get(i).copied().unwrap_or(Matrix4::identity())
+            } else {
+                anim.evaluate(*t)
+            };
+
+            // Hierarchical world transform: compose parent * local.
+            let world = match self.bone_parents.get(i).and_then(|p| *p) {
+                Some(parent_idx) => {
+                    world_transforms.get(parent_idx).and_then(|w| *w).unwrap_or(Matrix4::identity()) * local
+                }
+                None => local,
+            };
+            world_transforms[i] = Some(world);
+
+            // Bone matrix for shader = world_transform * IBM.
+            let result = world * self.inverse_bind_poses[i];
+            out.push(result);
         }
         Ok(out)
     }

@@ -5,9 +5,10 @@ use rollback_net::input_buffer::FrameInputs;
 use rollback_net::schedule::{FIXED_DT, FrameMeta};
 
 use crate::components::{
-    AnimatorComponent, Camera, MeshRef, MoveDir, Player, RenderQueue, SkeletalMeshComponent,
-    Transform, Velocity,
+    Camera, MeshRef, MoveDir, Player, RenderQueue, Transform, Velocity,
 };
+#[cfg(feature = "animation")]
+use crate::components::{AnimatorComponent, SkeletalMeshComponent};
 
 /// Movement speed in world units per second.
 pub const PLAYER_SPEED: f32 = 3.0;
@@ -135,7 +136,7 @@ pub fn world_to_renderables_system(
                 base_color: mesh_ref.base_color,
                 metallic: mesh_ref.metallic,
                 roughness: mesh_ref.roughness,
-                base_color_texture: None,
+                base_color_texture: mesh_ref.base_color_texture,
             })
         })
         .collect();
@@ -159,6 +160,7 @@ pub fn world_to_renderables_system(
 ///
 /// See `specs/005-animation-system/contracts/animation-system-interface.md`
 /// section 4.1.
+#[cfg(feature = "animation")]
 pub fn animation_system(world: &mut World, dt: f32) -> u64 {
     let ids: Vec<_> = world
         .query::<AnimatorComponent>()
@@ -190,36 +192,93 @@ pub fn animation_system(world: &mut World, dt: f32) -> u64 {
 ///
 /// Returns the bone matrices to upload, or an empty Vec if no
 /// skeletal mesh entity exists.
+#[cfg(feature = "animation")]
 pub fn bone_matrices_system(world: &mut World, dt: f32) -> Vec<cgmath::Matrix4<f32>> {
     use animation::Animation;
 
-    // Find the first entity with a SkeletalMeshComponent.
     let id = match world.query::<SkeletalMeshComponent>().next() {
         Some((id, _)) => id,
         None => return Vec::new(),
     };
 
-    // Advance the animation time and gather (animation, time)
-    // tuples for each bone.
     let (animations, times, mesh): (Vec<Animation>, Vec<f32>, animation::SkeletalMesh) = {
         let Some(comp) = world.get_mut::<SkeletalMeshComponent>(id) else {
             return Vec::new();
         };
         comp.time += dt;
         let bone_count = comp.skeletal.bone_count as usize;
+        // Use per-bone animations where provided, identity elsewhere.
+        // Wrap time so animations loop continuously.
         let animations: Vec<Animation> = (0..bone_count)
-            .map(|_| comp.bone_animation.clone())
+            .map(|i| {
+                comp.bone_animations
+                    .get(i)
+                    .and_then(|a| a.clone())
+                    .unwrap_or_default()
+            })
             .collect();
-        let times: Vec<f32> = (0..bone_count).map(|_| comp.time).collect();
-        // We can't move out of `comp` while `animations` and `times`
-        // are borrowing from it. Clone the SkeletalMesh.
+        // Wrap time per animation duration (looping).
+        let times: Vec<f32> = animations
+            .iter()
+            .map(|a| {
+                if a.duration > 0.0 {
+                    (comp.time % a.duration + a.duration) % a.duration
+                } else {
+                    comp.time
+                }
+            })
+            .collect();
         (animations, times, comp.skeletal.clone())
     };
 
-    // Evaluate bone transforms (drops the world borrow).
     let anim_refs: Vec<&Animation> = animations.iter().collect();
-    mesh.evaluate_bone_transforms(&anim_refs, &times)
-        .unwrap_or_default()
+    let result = mesh.evaluate_bone_transforms(&anim_refs, &times)
+        .unwrap_or_default();
+
+    // Diagnostic: log bone matrix AABB so we can see if `world * IBM`
+    // is producing identity (rest pose, expected) or a wrong scale
+    // (if the IBM scale mismatch is present).
+    if !result.is_empty() {
+        let mut x_min = f32::MAX;
+        let mut x_max = f32::MIN;
+        let mut y_min = f32::MAX;
+        let mut y_max = f32::MIN;
+        let mut z_min = f32::MAX;
+        let mut z_max = f32::MIN;
+        for m in &result {
+            let t = m.w;
+            x_min = x_min.min(t.x); x_max = x_max.max(t.x);
+            y_min = y_min.min(t.y); y_max = y_max.max(t.y);
+            z_min = z_min.min(t.z); z_max = z_max.max(t.z);
+        }
+        tracing::info!(
+            "BONE-MATRIX AABB: x=[{:.3},{:.3}] y=[{:.3},{:.3}] z=[{:.3},{:.3}] ({} bones)",
+            x_min, x_max, y_min, y_max, z_min, z_max, result.len(),
+        );
+    }
+
+    // Diagnostic: log animation state for first animated bone.
+    let mut found_animated = false;
+    for (i, anim) in animations.iter().enumerate() {
+        if !anim.is_empty() {
+            let has_rot = !anim.rotation_keys.is_empty();
+            let has_pos = !anim.position_keys.is_empty();
+            let rk = anim.rotation_keys.first().map(|k| (k.time,));
+            tracing::info!(
+                "SYS-DIAG bone[{}]: time={:.4}s duration={:.3}s rot_keys={} pos_keys={} \
+                rot_count={} pos_count={} first_rot_time={:?}",
+                i, times[i], anim.duration, has_rot, has_pos,
+                anim.rotation_keys.len(), anim.position_keys.len(), rk,
+            );
+            found_animated = true;
+            break;
+        }
+    }
+    if !found_animated {
+        tracing::info!("SYS-DIAG: ALL bones have EMPTY animations");
+    }
+
+    result
 }
 
 /// Decompose a TRS model matrix back into `Transform { position, rotation,
@@ -231,6 +290,7 @@ pub fn bone_matrices_system(world: &mut World, dt: f32) -> Vec<cgmath::Matrix4<f
 /// - `scale` = column-vector magnitudes of the upper-left 3x3
 /// - `rotation` = upper-left 3x3 with scale divided out, then
 ///   converted to a quaternion
+#[cfg(feature = "animation")]
 fn decompose_matrix(m: cgmath::Matrix4<f32>) -> Transform {
     use cgmath::{InnerSpace, Matrix3, Vector3};
 
@@ -419,6 +479,7 @@ mod tests {
         assert_eq!(queue.renderables[0].base_color, [1.0, 0.0, 0.0, 1.0]);
     }
 
+    #[cfg(feature = "animation")]
     fn spawn_animated_entity(world: &mut World, pos: [f32; 3]) -> ecs_core::EntityId {
         let id = world.spawn(());
         world.add_component(id, Transform::new(pos));
@@ -426,6 +487,7 @@ mod tests {
         id
     }
 
+    #[cfg(feature = "animation")]
     #[test]
     fn test_animation_system_advances_player_time() {
         let mut world = World::new();
@@ -441,6 +503,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "animation")]
     #[test]
     fn test_animation_system_with_no_animators_returns_zero() {
         let mut world = World::new();
@@ -450,6 +513,7 @@ mod tests {
         assert_eq!(n, 0);
     }
 
+    #[cfg(feature = "animation")]
     #[test]
     fn test_animation_system_writes_transform_from_animator() {
         // The default Animator has an empty Animation, so evaluate
@@ -493,6 +557,7 @@ mod tests {
         assert!((transform.scale[0] - 1.0).abs() < 1e-4);
     }
 
+    #[cfg(feature = "animation")]
     #[test]
     fn test_decompose_matrix_round_trip_with_transform() {
         // For a TRS matrix built from a Transform, decompose should

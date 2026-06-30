@@ -155,6 +155,19 @@ impl Animation {
 
         translation * r * s
     }
+
+    /// Evaluate only the rotation at `time` (no translation, no scale).
+    /// Returns a pure rotation matrix. Used by the skeletal animation
+    /// system when the bone's translation is handled by the IBM.
+    pub fn evaluate_rotation_only(&self, time: f32) -> Matrix4<f32> {
+        if self.duration <= 0.0 {
+            return Matrix4::identity();
+        }
+        let t = time.clamp(0.0, self.duration);
+        let rotation = self.sample_rotation(t);
+        let r: Matrix4<f32> = rotation.into();
+        r
+    }
 }
 
 /// Sample a vec3 keyframe track at time `t`, returning `default`

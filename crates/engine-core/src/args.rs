@@ -29,6 +29,12 @@ pub struct CliArgs {
         help = "Run in fullscreen mode (default: windowed, non-resizable)"
     )]
     pub full_screen: bool,
+
+    #[arg(
+        long,
+        help = "Auto-exit after N seconds of successful operation (for benchmarking)"
+    )]
+    pub auto_exit_after_seconds: Option<u64>,
 }
 
 impl CliArgs {

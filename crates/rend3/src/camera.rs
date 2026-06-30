@@ -115,12 +115,16 @@ impl CameraParams {
     }
 
     pub fn projection_matrix(&self, aspect: f32) -> Matrix4<f32> {
-        cgmath::perspective(
+        let mut proj = cgmath::perspective(
             cgmath::Rad(self.fov_y_radians),
             aspect,
             self.near_plane,
             self.far_plane,
-        )
+        );
+        // Vulkan clip-space has Y pointing DOWN, but cgmath::perspective
+        // produces an OpenGL-style matrix (Y up). Negate row 1 to flip Y.
+        proj[1][1] = -proj[1][1];
+        proj
     }
 
     pub fn from_mode(mode: &CameraMode) -> Self {

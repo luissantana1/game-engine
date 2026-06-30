@@ -14,20 +14,18 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
-use animation::{Animation, Animator};
-use cgmath::{Quaternion, Rotation3, Vector3};
 use ecs_core::EntityId;
 use engine_core::args::CliArgs;
-use engine_core::components::AnimatorComponent;
 use engine_core::components::{
-    Camera, MeshRef, MoveDir, Player, RenderQueue, Transform, Velocity, register_game_components,
+    Camera, MeshRef, RenderQueue, Transform, register_game_components,
 };
 use engine_core::fps::FpsCounter;
 use engine_core::net::client::NetClient;
 use engine_core::systems::{
-    animation_system, bone_matrices_system, input_to_move_dir_system, movement_system,
-    world_to_renderables_system,
+    input_to_move_dir_system, movement_system, world_to_renderables_system,
 };
+#[cfg(feature = "animation")]
+use engine_core::systems::{animation_system, bone_matrices_system};
 use futures::executor::ThreadPool;
 use matchbox_socket::WebRtcSocketBuilder;
 use rollback_net::client::ClientEvent;
@@ -66,7 +64,6 @@ struct App {
     game_session: Option<GameSession>,
     ggrs_session: Option<GgrsGameSession>,
     scene_root: Option<EntityId>,
-    local_player: Option<EntityId>,
     thread_pool: Option<ThreadPool>,
     last_rtt: f64,
     last_event: String,
@@ -77,6 +74,12 @@ struct App {
     last_gpu_time_supported: bool,
     accumulator: f32,
     last_swapchain_size: Option<(u32, u32)>,
+    /// Camera orbit state: theta (azimuth), phi (elevation),
+    /// distance, and target. User can adjust distance with arrow keys.
+    camera_theta: f32,
+    camera_phi: f32,
+    camera_distance: f32,
+    camera_target: [f32; 3],
     /// Set by `WindowEvent::Resized`; processed at the start of
     /// `RedrawRequested` so we don't do heavy Vulkan work inside
     /// the event handler (which races with the frame loop and can
@@ -131,6 +134,11 @@ struct App {
     /// `RedrawRequested`) is on the same call stack as the blocking
     /// call - it can't fire while the main thread is blocked.
     last_activity: Arc<RwLock<Instant>>,
+    /// If set, the engine will auto-exit after this many seconds of
+    /// successful rendering from the first frame (for benchmarking).
+    auto_exit_after_seconds: Option<u64>,
+    /// Timestamp of the first frame (used with auto_exit_after_seconds).
+    first_frame_time: Option<Instant>,
     /// Tracks whether `gui.new_frame()` was called without a matching
     /// `gui.end_frame()`. If true at the start of a frame, the
     /// previous frame's end_frame was skipped (e.g., because
@@ -138,10 +146,21 @@ struct App {
     /// the stale frame to keep ImGui state consistent and avoid
     /// the `g.FrameCountEnded != g.FrameCount` assertion abort.
     gui_frame_active: bool,
+    #[cfg(feature = "animation")]
+    character_mesh_handle: Option<u64>,
+    #[cfg(feature = "animation")]
+    character_texture_handle: Option<u64>,
+    #[cfg(feature = "animation")]
+    character_skeletal: Option<rend3::gltf_loader::GltfSkeletalData>,
+    #[cfg(feature = "animation")]
+    diag_mesh_min: Option<[f32; 3]>,
+    #[cfg(feature = "animation")]
+    diag_mesh_max: Option<[f32; 3]>,
 }
 
 impl App {
     fn new(args: CliArgs) -> Self {
+        let auto_exit = args.auto_exit_after_seconds;
         Self {
             window: None,
             renderer: None,
@@ -153,7 +172,6 @@ impl App {
             game_session: None,
             ggrs_session: None,
             scene_root: None,
-            local_player: None,
             thread_pool: None,
             last_rtt: 0.0,
             last_event: String::new(),
@@ -167,11 +185,30 @@ impl App {
             closing: false,
             frame_start: None,
             last_activity: Arc::new(RwLock::new(Instant::now())),
+            auto_exit_after_seconds: auto_exit,
+            first_frame_time: None,
             gui_frame_active: false,
+            #[cfg(feature = "animation")]
+            character_mesh_handle: None,
+            #[cfg(feature = "animation")]
+            character_texture_handle: None,
+            #[cfg(feature = "animation")]
+            character_skeletal: None,
+            #[cfg(feature = "animation")]
+            diag_mesh_min: None,
+            #[cfg(feature = "animation")]
+            diag_mesh_max: None,
             last_gpu_time_ms: 0.0,
             last_gpu_time_supported: false,
             accumulator: 0.0,
             last_swapchain_size: None,
+            camera_theta: 0.0,
+            camera_phi: 0.0,
+            camera_distance: 4.0,
+            // Character spans Y=[0, 2.36] in world space (mesh extents
+            // 1.9x2.0x0.44 scaled by entity transform 0.01). Target the
+            // midpoint so the character is centered in view.
+            camera_target: [0.0, 1.0, 0.0],
         }
     }
 
@@ -190,82 +227,6 @@ impl App {
             Box::new(world_to_renderables_system),
         );
         schedule
-    }
-
-    fn spawn_player(
-        session: &mut GameSession,
-        handle: usize,
-        position: [f32; 3],
-        color: [f32; 4],
-    ) -> EntityId {
-        let id = session.world_mut().spawn(());
-        session.world_mut().add_component(id, Player { handle });
-        session
-            .world_mut()
-            .add_component(id, Transform::new(position));
-        session.world_mut().add_component(id, MoveDir::default());
-        session.world_mut().add_component(id, Velocity::default());
-        session.world_mut().add_component(
-            id,
-            MeshRef {
-                mesh_handle: rend3::renderer::DEFAULT_CUBE_HANDLE,
-                base_color: color,
-                metallic: 0.0,
-                roughness: 0.5,
-            },
-        );
-        id
-    }
-
-    /// Spawn an entity that loops through a small animation: oscillates
-    /// position on X, rotates 360° about Y, and pulses scale.
-    ///
-    /// This is a demo entity that proves the animation system is
-    /// working end-to-end: `animation_system` (called per fixed step
-    /// in the main loop) advances the Animator, which writes back to
-    /// the `Transform` component, which is then rendered each frame.
-    fn spawn_animated_entity(
-        session: &mut GameSession,
-        position: [f32; 3],
-        color: [f32; 4],
-    ) -> EntityId {
-        let id = session.world_mut().spawn(());
-        session
-            .world_mut()
-            .add_component(id, Transform::new(position));
-
-        // Build the animation: 4-second loop with position, rotation,
-        // and scale keyframes.
-        let mut anim = Animation::new(4.0);
-        // Position: oscillates between (0,0,0) and (3,0,0) on X.
-        anim.add_position_key(0.0, Vector3::new(0.0, 0.0, 0.0));
-        anim.add_position_key(2.0, Vector3::new(3.0, 0.0, 0.0));
-        anim.add_position_key(4.0, Vector3::new(0.0, 0.0, 0.0));
-        // Rotation: full 360° spin about Y.
-        anim.add_rotation_key(0.0, Quaternion::from_angle_y(cgmath::Deg(0.0)));
-        anim.add_rotation_key(4.0, Quaternion::from_angle_y(cgmath::Deg(360.0)));
-        // Scale: pulses 1.0 -> 1.5 -> 1.0.
-        anim.add_scale_key(0.0, Vector3::new(1.0, 1.0, 1.0));
-        anim.add_scale_key(2.0, Vector3::new(1.5, 1.5, 1.5));
-        anim.add_scale_key(4.0, Vector3::new(1.0, 1.0, 1.0));
-
-        session.world_mut().add_component(
-            id,
-            AnimatorComponent {
-                animator: Animator::new(anim),
-            },
-        );
-
-        session.world_mut().add_component(
-            id,
-            MeshRef {
-                mesh_handle: rend3::renderer::DEFAULT_CUBE_HANDLE,
-                base_color: color,
-                metallic: 0.0,
-                roughness: 0.5,
-            },
-        );
-        id
     }
 
     fn start_matchbox_session(
@@ -301,44 +262,6 @@ impl App {
             .world_mut()
             .add_component(id, RenderQueue::default());
         id
-    }
-
-    fn spawn_player_ggrs(
-        session: &mut GgrsGameSession,
-        handle: usize,
-        position: [f32; 3],
-        color: [f32; 4],
-    ) -> EntityId {
-        let id = session.world_mut().spawn(());
-        session.world_mut().add_component(id, Player { handle });
-        session
-            .world_mut()
-            .add_component(id, Transform::new(position));
-        session.world_mut().add_component(id, MoveDir::default());
-        session.world_mut().add_component(id, Velocity::default());
-        session.world_mut().add_component(
-            id,
-            MeshRef {
-                mesh_handle: rend3::renderer::DEFAULT_CUBE_HANDLE,
-                base_color: color,
-                metallic: 0.0,
-                roughness: 0.5,
-            },
-        );
-        id
-    }
-
-    fn add_camera_to_scene_root_ggrs(
-        session: &mut GgrsGameSession,
-        scene_root: EntityId,
-        target: EntityId,
-    ) {
-        session.world_mut().add_component(
-            scene_root,
-            Camera {
-                mode: rend3::camera::CameraMode::follow(target, [0.0, 3.0, 5.0]),
-            },
-        );
     }
 
     fn active_world(&self) -> Option<&ecs_core::world::World> {
@@ -432,7 +355,71 @@ impl ApplicationHandler for App {
         let window = event_loop.create_window(window_attrs).unwrap();
 
         let config = RenderConfig::default();
-        let renderer = Renderer::new(&window, config).expect("Failed to create renderer");
+        let mut renderer = Renderer::new(&window, config).expect("Failed to create renderer");
+
+        #[cfg(feature = "animation")]
+        {
+            let model_path = r"3d-models\toonanime_male_character_-_idle_fight_meshy\toonanime_male_character_-_idle_fight_meshy.glb";
+            let scene = match rend3::gltf_loader::load_gltf_scene(model_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!("failed to load character model: {e}");
+                    return;
+                }
+            };
+            let Some(first_mesh) = scene.meshes.first() else {
+                return;
+            };
+            let instance_ptr = renderer.instance().map(|i| i as *const _).ok_or(()).unwrap();
+            match renderer.upload_mesh(&first_mesh.mesh, unsafe { &*instance_ptr }) {
+                Ok(handle) => {
+                    self.character_mesh_handle = Some(handle);
+                    // Compute mesh AABB for diagnostic visibility checks.
+                    let mut mesh_min = [f32::MAX; 3];
+                    let mut mesh_max = [f32::MIN; 3];
+                    for v in &first_mesh.mesh.vertices {
+                        for i in 0..3 {
+                            mesh_min[i] = mesh_min[i].min(v.position[i]);
+                            mesh_max[i] = mesh_max[i].max(v.position[i]);
+                        }
+                    }
+                    self.diag_mesh_min = Some(mesh_min);
+                    self.diag_mesh_max = Some(mesh_max);
+                    tracing::info!(
+                        "uploaded character mesh (handle={}, verts={}, indices={})",
+                        handle,
+                        first_mesh.mesh.vertices.len(),
+                        first_mesh.mesh.indices.len(),
+                    );
+                    tracing::info!(
+                        "mesh AABB: min={:?} max={:?} extent=[{:.2}, {:.2}, {:.2}]",
+                        mesh_min, mesh_max,
+                        mesh_max[0] - mesh_min[0],
+                        mesh_max[1] - mesh_min[1],
+                        mesh_max[2] - mesh_min[2],
+                    );
+                    // Upload texture if present.
+                    if let Some(tex) = &first_mesh.material.base_color_texture {
+                        let instance_ptr = renderer.instance().map(|i| i as *const _).ok_or(()).unwrap();
+                        match renderer.upload_texture(tex.width, tex.height, &tex.pixels, unsafe { &*instance_ptr }) {
+                            Ok(tex_handle) => {
+                                self.character_texture_handle = Some(tex_handle);
+                                tracing::info!("uploaded character texture (handle={})", tex_handle);
+                            }
+                            Err(e) => tracing::warn!("failed to upload character texture: {e}"),
+                        }
+                    }
+                    self.character_skeletal = scene.skeletal_data;
+                    tracing::info!(
+                        "loaded character mesh (handle={}, bones={})",
+                        handle,
+                        self.character_skeletal.as_ref().map_or(0, |s| s.bone_count),
+                    );
+                }
+                Err(e) => tracing::warn!("failed to upload character mesh: {e}"),
+            }
+        }
+
         let gui = unsafe { renderer.create_imgui_overlay() };
         self.gui = Some(gui);
         self.renderer = Some(RefCell::new(renderer));
@@ -462,23 +449,6 @@ impl ApplicationHandler for App {
             match Self::start_matchbox_session(room_url, self.args.input_delay as usize) {
                 Ok((mut session, pool)) => {
                     self.scene_root = Some(Self::spawn_scene_root(&mut session));
-                    self.local_player = Some(Self::spawn_player_ggrs(
-                        &mut session,
-                        0,
-                        [-0.75, 0.0, 0.0],
-                        [1.0, 1.0, 1.0, 1.0],
-                    ));
-                    Self::add_camera_to_scene_root_ggrs(
-                        &mut session,
-                        self.scene_root.unwrap(),
-                        self.local_player.unwrap(),
-                    );
-                    Self::spawn_player_ggrs(
-                        &mut session,
-                        1,
-                        [0.75, 0.0, -0.8],
-                        [1.0, 0.0, 0.0, 1.0],
-                    );
                     self.ggrs_session = Some(session);
                     self.thread_pool = Some(pool);
                     self.last_event = format!("P2P connecting to {room_url}");
@@ -557,36 +527,131 @@ impl ApplicationHandler for App {
         session
             .world_mut()
             .add_component(scene_root, RenderQueue::default());
+            // Camera orbit around character at origin.
+            session.world_mut().add_component(
+                scene_root,
+                Camera {
+                    mode: rend3::camera::CameraMode::orbit(self.camera_theta, self.camera_phi, self.camera_distance, self.camera_target),
+                },
+            );
 
-        let local_player =
-            Self::spawn_player(&mut session, 0, [-0.75, 0.0, 0.0], [1.0, 0.1, 0.1, 1.0]);
-        session.world_mut().add_component(
-            scene_root,
-            Camera {
-                mode: rend3::camera::CameraMode::orbit(0.0, 0.0, 5.0, [-0.75, 0.0, 0.0]),
-            },
-        );
+        #[cfg(feature = "animation")]
+        if let (Some(handle), Some(skeletal)) = (&self.character_mesh_handle, &self.character_skeletal) {
+            let char_id = session.world_mut().spawn(());
+            session.world_mut().add_component(char_id, Transform {
+                position: [0.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [0.01, 0.01, 0.01] // Mixamo: 100x scale, scaled to ~2m
+                ,
+            });
+            session.world_mut().add_component(char_id, MeshRef {
+                mesh_handle: *handle,
+                base_color: [1.0, 1.0, 1.0, 1.0],
+                metallic: 0.0,
+                roughness: 0.5,
+                base_color_texture: self.character_texture_handle,
+            });
 
-        // Demo animated entity: a green cube that oscillates, rotates,
-        // and pulses scale. Visible from frame 1; `animation_system`
-        // (wired in the main loop) drives its Transform each step.
-        Self::spawn_animated_entity(&mut session, [1.5, 0.0, 0.0], [0.1, 1.0, 0.1, 1.0]);
+            // Attach skeletal mesh for bone-driven animation (rest pose).
+            use animation::SkeletalMesh;
+            let mut sm = SkeletalMesh::new();
+            for (i, ibm) in skeletal.inverse_bind_matrices.iter().enumerate() {
+                let parent = skeletal.bone_parents.get(i).and_then(|p| *p);
+                let _ = sm.add_bone_with_parent(*ibm, parent);
+            }
+            session.world_mut().add_component(char_id, engine_core::components::SkeletalMeshComponent {
+                skeletal: sm,
+                bone_animations: {
+                    let mut per_bone: Vec<Option<animation::Animation>> =
+                        vec![None; skeletal.bone_count as usize];
+                    for (i, bone_anim) in skeletal.animations.iter().enumerate() {
+                        if let Some(ba) = bone_anim {
+                            let mut a = animation::Animation::new(skeletal.duration);
+                            for (t, v) in ba.position_times.iter().zip(&ba.position_values) {
+                                a.add_position_key(*t, cgmath::Vector3::new(v[0], v[1], v[2]));
+                            }
+                            for (t, v) in ba.rotation_times.iter().zip(&ba.rotation_values) {
+                                a.add_rotation_key(
+                                    *t,
+                                    cgmath::Quaternion::new(v[3], v[0], v[1], v[2]),
+                                );
+                            }
+                            per_bone[i] = Some(a);
+                        }
+                    }
+                    let anim_count = per_bone.iter().filter(|a| a.is_some()).count();
+                    tracing::info!("got Mixamo animation (duration={:.1}s, {} bones animated)",
+                        skeletal.duration, anim_count);
+                    per_bone
+                },
+                time: 0.0,
+            });
+            tracing::info!("spawned character (id={}, bones={})", char_id, skeletal.bone_count);
 
-        if self.args.synctest {
-            Self::spawn_player(&mut session, 1, [0.75, 0.0, -0.8], [1.0, 0.0, 0.0, 1.0]);
-            self.last_event = format!("Synctest started (delay={})", self.args.input_delay);
-        } else {
-            self.last_event = "Local session started".to_string();
+            // Compute character center from IBM positions. The bones are at Y
+            // range from hips to head. Average of bone Y positions gives the
+            // character's world center. Note: do NOT apply a 0.04 here; the
+            // IBMs are already in their original glTF scale (~100 for Mixamo,
+            // so bone Y is in the ~[-100, 100] range). The model transform on
+            // the entity (scale 0.01) handles the world-space scaling.
+            let y_sum: f32 = skeletal.inverse_bind_matrices.iter()
+                .map(|ibm| -ibm.w.y)
+                .sum();
+            let y_avg: f32 = if !skeletal.inverse_bind_matrices.is_empty() {
+                y_sum / skeletal.inverse_bind_matrices.len() as f32
+            } else {
+                0.0
+            };
+            let y_min: f32 = skeletal.inverse_bind_matrices.iter()
+                .map(|ibm| -ibm.w.y)
+                .fold(f32::MAX, f32::min);
+            let y_max: f32 = skeletal.inverse_bind_matrices.iter()
+                .map(|ibm| -ibm.w.y)
+                .fold(f32::MIN, f32::max);
+            tracing::info!(
+                "character IBM positions: y_min={:.2} y_max={:.2} y_avg={:.2}",
+                y_min, y_max, y_avg,
+            );
         }
 
+        self.last_event = if self.args.synctest {
+            format!("Synctest started (delay={})", self.args.input_delay)
+        } else {
+            "Local session started".to_string()
+        };
         self.scene_root = Some(scene_root);
-        self.local_player = Some(local_player);
         self.game_session = Some(session);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if let Some(ref mut gui) = self.gui {
             gui.handle_event(&event);
+        }
+
+        // Camera control: arrow keys adjust distance/theta.
+        if let WindowEvent::KeyboardInput { event: ref kb, .. } = event {
+            use winit::event::ElementState;
+            if kb.state == ElementState::Pressed {
+                match kb.physical_key {
+                    winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::ArrowUp) => {
+                        self.camera_distance = (self.camera_distance * 0.9).max(1.0);
+                        tracing::info!("camera distance: {:.2}", self.camera_distance);
+                    }
+                    winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::ArrowDown) => {
+                        self.camera_distance = (self.camera_distance * 1.1).min(500.0);
+                        tracing::info!("camera distance: {:.2}", self.camera_distance);
+                    }
+                    winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::ArrowLeft) => {
+                        self.camera_theta -= 0.1;
+                        tracing::info!("camera theta: {:.2}", self.camera_theta);
+                    }
+                    winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::ArrowRight) => {
+                        self.camera_theta += 0.1;
+                        tracing::info!("camera theta: {:.2}", self.camera_theta);
+                    }
+                    _ => {}
+                }
+            }
         }
 
         match event {
@@ -649,6 +714,16 @@ impl ApplicationHandler for App {
                 // Xe), this timestamp won't be updated, and the
                 // monitor thread will hard-exit the process.
                 *self.last_activity.write().unwrap() = Instant::now();
+
+                // Auto-exit timer (for benchmarking).
+                // Start counting from the first frame, not process start,
+                // so startup time doesn't eat into the benchmark window.
+                if let Some(max_secs) = self.auto_exit_after_seconds {
+                    let first = *self.first_frame_time.get_or_insert_with(Instant::now);
+                    if first.elapsed().as_secs() >= max_secs {
+                        std::process::exit(0);
+                    }
+                }
 
                 // If the X button was pressed, do all cleanup here
                 // (with per-operation catch_unwind) before exiting.
@@ -828,6 +903,7 @@ impl ApplicationHandler for App {
                         // Called outside the schedule because the
                         // animation system takes (world, dt) instead of
                         // (world, &FrameInputs, &FrameMeta).
+                        #[cfg(feature = "animation")]
                         animation_system(session.world_mut(), FIXED_DT);
                         if !result.events.is_empty() {
                             self.synctest_events = result.events;
@@ -851,6 +927,7 @@ impl ApplicationHandler for App {
                         let result = session.advance_frame();
                         // Advance any animations on this fixed step
                         // (same rationale as above).
+                        #[cfg(feature = "animation")]
                         animation_system(session.world_mut(), FIXED_DT);
                         if !result.events.is_empty() {
                             self.synctest_events = result.events;
@@ -923,15 +1000,18 @@ impl ApplicationHandler for App {
                     // borrow of the world (to advance the
                     // animation time), so we use the session
                     // directly.
-                    let bone_matrices = if let Some(ref mut session) = self.game_session {
-                        bone_matrices_system(session.world_mut(), FIXED_DT)
-                    } else if let Some(ref mut session) = self.ggrs_session {
-                        bone_matrices_system(session.world_mut(), FIXED_DT)
-                    } else {
-                        Vec::new()
-                    };
-                    if !bone_matrices.is_empty() {
-                        r.update_bone_ssbo(&bone_matrices);
+                    #[cfg(feature = "animation")]
+                    {
+                        let bone_matrices = if let Some(ref mut session) = self.game_session {
+                            bone_matrices_system(session.world_mut(), FIXED_DT)
+                        } else if let Some(ref mut session) = self.ggrs_session {
+                            bone_matrices_system(session.world_mut(), FIXED_DT)
+                        } else {
+                            Vec::new()
+                        };
+                        if !bone_matrices.is_empty() {
+                            r.update_bone_ssbo(&bone_matrices);
+                        }
                     }
 
                     if let Some(ref mut gui) = self.gui
@@ -994,18 +1074,19 @@ impl ApplicationHandler for App {
                     }
 
                     let mut scene = Scene::default();
+                    scene.ambient_light = [0.2, 0.2, 0.25];
 
                     scene.lights.push(Light {
-                        position: [5.0, 10.0, 5.0],
+                        position: [0.0, 4.0, -3.0],
                         color: [1.0, 0.95, 0.85],
-                        intensity: 1.5,
+                        intensity: 2.0,
                         light_type: LightType::Directional,
                         casts_shadows: true,
                     });
                     scene.lights.push(Light {
-                        position: [-2.0, 2.0, -1.0],
-                        color: [0.2, 0.25, 0.6],
-                        intensity: 0.6,
+                        position: [3.0, 1.0, 0.0],
+                        color: [0.4, 0.5, 0.8],
+                        intensity: 0.8,
                         light_type: LightType::Point,
                         casts_shadows: false,
                     });
@@ -1017,18 +1098,12 @@ impl ApplicationHandler for App {
                         scene.renderables.clone_from(&queue.renderables);
                     }
 
-                    let camera = if let Some(world) = self.active_world() {
-                        if let Some(root) = self.scene_root {
-                            world
-                                .get::<Camera>(root)
-                                .map(|cam| CameraParams::from_mode(&cam.mode))
-                                .unwrap_or_default()
-                        } else {
-                            CameraParams::default()
-                        }
-                    } else {
-                        CameraParams::default()
-                    };
+                    let camera = CameraParams::from_mode(&rend3::camera::CameraMode::orbit(
+                        self.camera_theta,
+                        self.camera_phi,
+                        self.camera_distance,
+                        self.camera_target,
+                    ));
 
                     if let Some(window) = &self.window {
                         // Wrap render_frame in catch_unwind. If it
@@ -1240,7 +1315,7 @@ fn main() {
                     eprintln!(
                         "WARN: main thread appears stuck ({elapsed:?} since last activity), hard exit."
                     );
-                    std::process::exit(0);
+                    std::process::exit(101);
                 }
             }
         });

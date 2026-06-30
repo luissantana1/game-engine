@@ -20,6 +20,9 @@ var shadowTex: texture_2d<f32>;
 @group(0) @binding(2)
 var shadowSamp: sampler;
 
+@group(0) @binding(3)
+var baseColorTex: texture_2d<f32>;
+
 fn fresnel_schlick(cos_theta: f32, F0: vec3<f32>) -> vec3<f32> {
     return F0 + (1.0 - F0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
 }
@@ -94,9 +97,12 @@ fn main(
     let N = normalize(fragNormal);
     let V = normalize(-fragWorldPos + 1e-8);
 
-    let F0 = mix(vec3<f32>(0.04), fragColor.rgb, fragMetallic);
+    let texColor = textureSample(baseColorTex, shadowSamp, fragTexCoord);
+    let baseColor = fragColor.rgb * texColor.rgb;
 
-    var Lo = scene.ambient.rgb * fragColor.rgb;
+    let F0 = mix(vec3<f32>(0.04), baseColor, fragMetallic);
+
+    var Lo = scene.ambient.rgb * baseColor;
 
     for (var i = 0u; i < scene.light_count; i++) {
         let light_pos = scene.light_positions[i].xyz;
@@ -122,8 +128,8 @@ fn main(
         let specular = numerator / denominator;
 
         let shadow = calc_shadow(vec4<f32>(fragWorldPos, 1.0));
-        Lo = Lo + (kD * fragColor.rgb / PI + specular) * radiance * NdotL * shadow;
+        Lo = Lo + (kD * baseColor / PI + specular) * radiance * NdotL * shadow;
     }
 
-    return vec4<f32>(Lo, fragColor.a);
+    return vec4<f32>(Lo, texColor.a * fragColor.a);
 }

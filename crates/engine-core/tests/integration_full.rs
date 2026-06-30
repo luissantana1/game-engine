@@ -9,6 +9,8 @@
 //! and `specs/000-master-roadmap/integration.md` for the integration
 //! plan.
 
+#![cfg(feature = "animation")]
+
 use animation::{Animation, Animator};
 use cgmath::Vector3;
 use ecs_core::world::World;
@@ -112,6 +114,7 @@ fn test_animation_with_mesh_ref_produces_renderable() {
             base_color: [0.5, 0.6, 0.7, 1.0],
             metallic: 0.0,
             roughness: 0.5,
+            base_color_texture: None,
         },
     );
 
