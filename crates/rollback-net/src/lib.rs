@@ -9,7 +9,6 @@ pub mod registry;
 pub mod rollback;
 pub mod schedule;
 pub mod simulation;
-pub mod state_history;
 pub mod transport;
 
 pub use client::{ClientEvent, ClientSession, ConnectionState};

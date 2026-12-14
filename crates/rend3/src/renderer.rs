@@ -532,7 +532,7 @@ impl Renderer {
                 eprintln!(
                     "FATAL: DEVICE_LOST on Intel Iris Xe — hard-exiting. The Intel driver has a global lock that blocks the process when acquire_next_image_khr hangs. Please restart the engine."
                 );
-                    std::process::exit(102);
+                std::process::exit(102);
             } else {
                 // Non-Intel: DEVICE_LOST is a fatal hardware failure.
                 // No retry — the GPU is genuinely broken.
@@ -887,7 +887,8 @@ impl Renderer {
 
             let color_clear = vk::ClearValue {
                 color: vk::ClearColorValue {
-                    float32: [0.1, 0.2, 0.3, 1.0],
+                    // Neutral dark grey (linear), like a studio backdrop.
+                    float32: [0.05, 0.05, 0.055, 1.0],
                 },
             };
             let depth_clear = vk::ClearValue {

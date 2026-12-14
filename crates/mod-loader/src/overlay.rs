@@ -1,5 +1,5 @@
-use crate::filter::ModFilter;
 use crate::ModManifest;
+use crate::filter::ModFilter;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -39,11 +39,7 @@ impl AssetOverlay {
     /// When `filter` is `Some`, the filter is also applied
     /// (mod names in the filter's disabled set are excluded).
     /// When `None`, only the manifest-level `enabled` flag is honored.
-    pub fn build(
-        manifests: &[ModManifest],
-        base_dir: &Path,
-        filter: Option<&ModFilter>,
-    ) -> Self {
+    pub fn build(manifests: &[ModManifest], base_dir: &Path, filter: Option<&ModFilter>) -> Self {
         let mut entries: Vec<OverlayEntry> = manifests
             .iter()
             .filter(|m| m.enabled)

@@ -3,7 +3,11 @@
 **Date**: 2026-06-24
 **Plan**: [plan-matchbox-rollback.md](plan-matchbox-rollback.md)
 **Contract**: [contracts/matchbox-rollback-interface.md](contracts/matchbox-rollback-interface.md)
-**Status**: Draft (not implemented)
+**Status**: Implemented (reconciled 2026-12-13): `GgrsGameSession` in
+`crates/rollback-net/src/ggrs_session.rs`, wired in engine-core via
+`--matchbox <url>`. GGRS is the only rollback implementation; the local
+`GameSession` is for offline play and sync tests. Not yet covered: a
+two-peer integration test (spec 001 T020).
 
 ## Overview
 

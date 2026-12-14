@@ -2,7 +2,7 @@
 //!
 //! A `ModFilter` is a runtime state that tracks which mods are
 //! currently enabled. The engine builds it once at startup (or
-//! updates it at runtime) and passes it to [`AssetOverlay::build`]
+//! updates it at runtime) and passes it to [`AssetOverlay::build`](crate::overlay::AssetOverlay::build)
 //! to exclude disabled mods.
 //!
 //! The filter starts empty: all mods are considered enabled unless
@@ -145,10 +145,7 @@ mod tests {
         // Even if the filter says enabled, a manifest with
         // `enabled: false` is filtered out.
         let f = ModFilter::new();
-        let manifests = vec![
-            make_manifest("foo", false),
-            make_manifest("bar", true),
-        ];
+        let manifests = vec![make_manifest("foo", false), make_manifest("bar", true)];
         let result = f.apply(manifests);
         let names: Vec<&str> = result.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, vec!["bar"]);

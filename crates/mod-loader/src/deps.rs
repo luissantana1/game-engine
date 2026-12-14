@@ -64,9 +64,7 @@ impl ModSet {
 ///
 /// Algorithm: DFS-based topological sort. Time O(V + E) where V is
 /// the number of mods and E is the number of dependency edges.
-pub fn resolve_dependencies(
-    manifests: Vec<ModManifest>,
-) -> Result<ModSet, ModDependencyError> {
+pub fn resolve_dependencies(manifests: Vec<ModManifest>) -> Result<ModSet, ModDependencyError> {
     // Build name -> manifest map.
     let by_name: HashMap<String, &ModManifest> =
         manifests.iter().map(|m| (m.name.clone(), m)).collect();
@@ -253,11 +251,7 @@ mod tests {
 
     #[test]
     fn test_three_cycle() {
-        let manifests = vec![
-            m("a", &["b"]),
-            m("b", &["c"]),
-            m("c", &["a"]),
-        ];
+        let manifests = vec![m("a", &["b"]), m("b", &["c"]), m("c", &["a"])];
         let result = resolve_dependencies(manifests);
         assert!(matches!(result, Err(ModDependencyError::Cycle(_))));
     }

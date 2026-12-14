@@ -1,4 +1,5 @@
 use cgmath::{Matrix4, Quaternion, Vector3};
+use ecs_core::{StableHash, StableHasher};
 use rend3::Renderable;
 use rend3::camera::CameraMode;
 
@@ -146,6 +147,83 @@ pub struct Camera {
 #[derive(Clone, Debug, Default)]
 pub struct RenderQueue {
     pub renderables: Vec<Renderable>,
+}
+
+// Deterministic checksums for rollback desync detection. Floats are hashed by
+// bit pattern and `usize` is widened to `u64`, so every peer and platform
+// computes the same value for the same state.
+ecs_core::impl_stable_hash!(Transform {
+    position,
+    rotation,
+    scale
+});
+ecs_core::impl_stable_hash!(Player { handle });
+ecs_core::impl_stable_hash!(MoveDir { dir });
+ecs_core::impl_stable_hash!(Velocity { velocity });
+ecs_core::impl_stable_hash!(MeshRef {
+    mesh_handle,
+    base_color,
+    metallic,
+    roughness,
+    base_color_texture,
+});
+
+impl StableHash for Camera {
+    fn stable_hash(&self, h: &mut StableHasher) {
+        match &self.mode {
+            CameraMode::Orbit {
+                theta,
+                phi,
+                distance,
+                target,
+            } => (0u8, theta, phi, distance, target).stable_hash(h),
+            CameraMode::FirstPerson {
+                pitch,
+                yaw,
+                position,
+            } => (1u8, pitch, yaw, position).stable_hash(h),
+            CameraMode::Follow {
+                target_entity,
+                offset,
+                lerp_speed,
+                current_target,
+            } => {
+                (2u8, target_entity, offset, lerp_speed).stable_hash(h);
+                current_target.stable_hash(h);
+            }
+        }
+    }
+}
+
+/// Hashes playback state only. Clip keyframes are immutable asset data, so
+/// they are represented by their duration instead of being rehashed every
+/// frame.
+#[cfg(feature = "animation")]
+impl StableHash for AnimatorComponent {
+    fn stable_hash(&self, h: &mut StableHasher) {
+        let a = &self.animator;
+        a.current.duration.stable_hash(h);
+        a.next.as_ref().map(|n| n.duration).stable_hash(h);
+        a.blend_time.stable_hash(h);
+        a.blend_elapsed.stable_hash(h);
+        a.player.time.stable_hash(h);
+        a.player.looping.stable_hash(h);
+    }
+}
+
+/// Hashes the simulation inputs (time, skeleton shape, which bones are
+/// animated). Bone matrices are derived from these each frame.
+#[cfg(feature = "animation")]
+impl StableHash for SkeletalMeshComponent {
+    fn stable_hash(&self, h: &mut StableHasher) {
+        self.time.stable_hash(h);
+        self.skeletal.bone_count.stable_hash(h);
+        self.bone_animations
+            .iter()
+            .map(|a| a.as_ref().map(|a| a.duration))
+            .collect::<Vec<_>>()
+            .stable_hash(h);
+    }
 }
 
 /// Registers all game component types with a rollback registry.

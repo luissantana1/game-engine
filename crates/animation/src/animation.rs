@@ -5,7 +5,7 @@
 //! See `specs/005-animation-system/contracts/animation-system-interface.md`
 //! section 2.1 + 2.2 for the full API.
 
-use cgmath::{Matrix4, Quaternion, SquareMatrix, Vector3};
+use cgmath::{InnerSpace, Matrix3, Matrix4, Quaternion, SquareMatrix, Vector3};
 
 use crate::keyframe::Keyframe;
 use crate::lerp;
@@ -156,6 +156,25 @@ impl Animation {
         translation * r * s
     }
 
+    /// Evaluate at `time`, using `rest` for every channel this animation has
+    /// no keys for.
+    ///
+    /// This follows glTF: a channel that is not animated keeps the node's
+    /// rest value, and a track with a single key holds that key at every
+    /// time (even though its duration is 0). Use this for skeleton bones;
+    /// [`Animation::evaluate`] instead falls back to identity, which collapses
+    /// bones that only animate rotation onto their parent.
+    pub fn evaluate_with_rest(&self, time: f32, rest: &RestPose) -> Matrix4<f32> {
+        let t = time.clamp(0.0, self.duration.max(0.0));
+        let position = sample_vec3(&self.position_keys, t, rest.translation);
+        let rotation = sample_quat(&self.rotation_keys, t, rest.rotation);
+        let scale = sample_vec3(&self.scale_keys, t, rest.scale);
+
+        Matrix4::from_translation(position)
+            * Matrix4::from(rotation)
+            * Matrix4::from_nonuniform_scale(scale.x, scale.y, scale.z)
+    }
+
     /// Evaluate only the rotation at `time` (no translation, no scale).
     /// Returns a pure rotation matrix. Used by the skeletal animation
     /// system when the bone's translation is handled by the IBM.
@@ -167,6 +186,57 @@ impl Animation {
         let rotation = self.sample_rotation(t);
         let r: Matrix4<f32> = rotation.into();
         r
+    }
+}
+
+/// A bone's rest (bind) pose split into translation, rotation and scale,
+/// used as the fallback for channels an animation does not drive.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RestPose {
+    pub translation: Vector3<f32>,
+    pub rotation: Quaternion<f32>,
+    pub scale: Vector3<f32>,
+}
+
+impl Default for RestPose {
+    fn default() -> Self {
+        Self {
+            translation: Vector3::new(0.0, 0.0, 0.0),
+            rotation: Quaternion::new(1.0, 0.0, 0.0, 0.0),
+            scale: Vector3::new(1.0, 1.0, 1.0),
+        }
+    }
+}
+
+impl RestPose {
+    /// Decompose a TRS matrix (no shear). A mirrored matrix (negative
+    /// determinant) is represented with a negative X scale.
+    pub fn from_matrix(m: &Matrix4<f32>) -> Self {
+        let translation = m.w.truncate();
+        let mut cols = [m.x.truncate(), m.y.truncate(), m.z.truncate()];
+        let mut scale = Vector3::new(
+            cols[0].magnitude(),
+            cols[1].magnitude(),
+            cols[2].magnitude(),
+        );
+        if scale.x <= f32::EPSILON || scale.y <= f32::EPSILON || scale.z <= f32::EPSILON {
+            return Self {
+                translation,
+                ..Self::default()
+            };
+        }
+        if Matrix3::from_cols(cols[0], cols[1], cols[2]).determinant() < 0.0 {
+            scale.x = -scale.x;
+        }
+        cols[0] /= scale.x;
+        cols[1] /= scale.y;
+        cols[2] /= scale.z;
+        let rotation = Quaternion::from(Matrix3::from_cols(cols[0], cols[1], cols[2])).normalize();
+        Self {
+            translation,
+            rotation,
+            scale,
+        }
     }
 }
 
@@ -235,6 +305,58 @@ fn sample_quat(keys: &[RotKeyframe], t: f32, default: Quaternion<f32>) -> Quater
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn approx_mat(a: Matrix4<f32>, b: Matrix4<f32>) -> bool {
+        let a: &[f32; 16] = a.as_ref();
+        let b: &[f32; 16] = b.as_ref();
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)
+    }
+
+    fn rest_example() -> (Matrix4<f32>, RestPose) {
+        let m = Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0))
+            * Matrix4::from(Quaternion::new(0.9238795, 0.0, 0.3826834, 0.0))
+            * Matrix4::from_nonuniform_scale(2.0, 2.0, 2.0);
+        (m, RestPose::from_matrix(&m))
+    }
+
+    #[test]
+    fn rest_pose_round_trips_through_matrix() {
+        let (m, rest) = rest_example();
+        let rebuilt = Animation::default().evaluate_with_rest(0.0, &rest);
+        assert!(approx_mat(m, rebuilt));
+    }
+
+    // Regression: bones that animate only rotation (fingers, shoulders in
+    // Mixamo rigs) lost their rest translation and collapsed onto the parent.
+    #[test]
+    fn missing_translation_keeps_rest_value() {
+        let (_, rest) = rest_example();
+        let mut anim = Animation::default();
+        anim.add_rotation_key(0.0, Quaternion::new(1.0, 0.0, 0.0, 0.0));
+        anim.add_rotation_key(1.0, Quaternion::new(1.0, 0.0, 0.0, 0.0));
+        let m = anim.evaluate_with_rest(0.5, &rest);
+        assert!((m.w.x - 1.0).abs() < 1e-5);
+        assert!((m.w.y - 2.0).abs() < 1e-5);
+        assert!((m.w.z - 3.0).abs() < 1e-5);
+    }
+
+    // Regression: single-key tracks have duration 0 and were evaluated as
+    // identity, dropping held poses such as a clenched fist.
+    #[test]
+    fn single_key_track_holds_its_value() {
+        let rot = Quaternion::new(
+            std::f32::consts::FRAC_1_SQRT_2,
+            std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+            0.0,
+        );
+        let mut anim = Animation::default();
+        anim.add_rotation_key(0.0, rot);
+        assert_eq!(anim.duration, 0.0);
+        let m = anim.evaluate_with_rest(1.3, &RestPose::default());
+        assert!(approx_mat(m, Matrix4::from(rot)));
+    }
+
     use cgmath::{Deg, Rotation3, Zero};
 
     #[test]
@@ -246,8 +368,14 @@ mod tests {
     #[test]
     fn test_sample_vec3_single_keyframe() {
         let keys = vec![Keyframe::new(0.0, Vector3::new(7.0, 0.0, 0.0))];
-        assert_eq!(sample_vec3(&keys, 0.0, Vector3::zero()), Vector3::new(7.0, 0.0, 0.0));
-        assert_eq!(sample_vec3(&keys, 100.0, Vector3::zero()), Vector3::new(7.0, 0.0, 0.0));
+        assert_eq!(
+            sample_vec3(&keys, 0.0, Vector3::zero()),
+            Vector3::new(7.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            sample_vec3(&keys, 100.0, Vector3::zero()),
+            Vector3::new(7.0, 0.0, 0.0)
+        );
     }
 
     #[test]
@@ -256,8 +384,14 @@ mod tests {
             Keyframe::new(0.0, Vector3::new(1.0, 0.0, 0.0)),
             Keyframe::new(2.0, Vector3::new(5.0, 0.0, 0.0)),
         ];
-        assert_eq!(sample_vec3(&keys, -10.0, Vector3::zero()), Vector3::new(1.0, 0.0, 0.0));
-        assert_eq!(sample_vec3(&keys, 100.0, Vector3::zero()), Vector3::new(5.0, 0.0, 0.0));
+        assert_eq!(
+            sample_vec3(&keys, -10.0, Vector3::zero()),
+            Vector3::new(1.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            sample_vec3(&keys, 100.0, Vector3::zero()),
+            Vector3::new(5.0, 0.0, 0.0)
+        );
     }
 
     #[test]
@@ -320,8 +454,14 @@ mod tests {
     #[test]
     fn test_sample_quat_clamps_at_edges() {
         let keys = vec![
-            RotKeyframe { time: 0.0, value: Quaternion::new(1.0, 0.0, 0.0, 0.0) },
-            RotKeyframe { time: 2.0, value: Quaternion::from_angle_z(Deg(180.0)) },
+            RotKeyframe {
+                time: 0.0,
+                value: Quaternion::new(1.0, 0.0, 0.0, 0.0),
+            },
+            RotKeyframe {
+                time: 2.0,
+                value: Quaternion::from_angle_z(Deg(180.0)),
+            },
         ];
         let at_start = sample_quat(&keys, -10.0, Quaternion::new(1.0, 0.0, 0.0, 0.0));
         assert_eq!(at_start, Quaternion::new(1.0, 0.0, 0.0, 0.0));

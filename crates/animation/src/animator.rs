@@ -8,7 +8,7 @@
 
 use cgmath::Matrix4;
 
-use super::animation::{blend_vec3, Animation};
+use super::animation::{Animation, blend_vec3};
 use super::player::AnimationPlayer;
 
 /// Multi-animation state: current + optional next (blending).

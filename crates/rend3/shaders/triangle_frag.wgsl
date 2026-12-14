@@ -95,7 +95,11 @@ fn main(
     @location(5) fragRoughness: f32,
 ) -> @location(0) vec4<f32> {
     let N = normalize(fragNormal);
-    let V = normalize(-fragWorldPos + 1e-8);
+    // Camera position in world space: for a rigid view matrix [R | t],
+    // the eye is -R^T * t.
+    let view_rot = mat3x3<f32>(scene.view[0].xyz, scene.view[1].xyz, scene.view[2].xyz);
+    let camera_pos = -(transpose(view_rot) * scene.view[3].xyz);
+    let V = normalize(camera_pos - fragWorldPos + 1e-8);
 
     let texColor = textureSample(baseColorTex, shadowSamp, fragTexCoord);
     let baseColor = fragColor.rgb * texColor.rgb;
@@ -108,11 +112,22 @@ fn main(
         let light_pos = scene.light_positions[i].xyz;
         let light_col = scene.light_colors[i].xyz;
 
-        let L = normalize(light_pos - fragWorldPos + 1e-8);
+        // light_positions[i].w encodes the type: 0 = directional, else point.
+        // (Spot lights are shaded as point lights; there is no cone here.)
+        var L: vec3<f32>;
+        var radiance: vec3<f32>;
+        if (scene.light_positions[i].w < 0.5) {
+            // Directional: `light_pos` is where the sun sits relative to the
+            // origin, so the direction towards the light is constant and
+            // there is no distance falloff.
+            L = normalize(light_pos + 1e-8);
+            radiance = light_col;
+        } else {
+            L = normalize(light_pos - fragWorldPos + 1e-8);
+            let distance = length(light_pos - fragWorldPos);
+            radiance = light_col / (distance * distance + 0.0001);
+        }
         let H = normalize(V + L);
-        let distance = length(light_pos - fragWorldPos);
-        let attenuation = 1.0 / (distance * distance + 0.0001);
-        let radiance = light_col * attenuation;
 
         let NDF = distribution_ggx(N, H, fragRoughness);
         let G = geometry_smith(N, V, L, fragRoughness);

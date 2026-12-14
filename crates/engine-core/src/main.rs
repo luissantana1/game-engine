@@ -16,16 +16,14 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use ecs_core::EntityId;
 use engine_core::args::CliArgs;
-use engine_core::components::{
-    Camera, MeshRef, RenderQueue, Transform, register_game_components,
-};
+use engine_core::components::{Camera, MeshRef, RenderQueue, Transform, register_game_components};
 use engine_core::fps::FpsCounter;
 use engine_core::net::client::NetClient;
+#[cfg(feature = "animation")]
+use engine_core::systems::{animation_system, bone_matrices_system};
 use engine_core::systems::{
     input_to_move_dir_system, movement_system, world_to_renderables_system,
 };
-#[cfg(feature = "animation")]
-use engine_core::systems::{animation_system, bone_matrices_system};
 use futures::executor::ThreadPool;
 use matchbox_socket::WebRtcSocketBuilder;
 use rollback_net::client::ClientEvent;
@@ -203,12 +201,12 @@ impl App {
             accumulator: 0.0,
             last_swapchain_size: None,
             camera_theta: 0.0,
-            camera_phi: 0.0,
-            camera_distance: 4.0,
-            // Character spans Y=[0, 2.36] in world space (mesh extents
-            // 1.9x2.0x0.44 scaled by entity transform 0.01). Target the
-            // midpoint so the character is centered in view.
-            camera_target: [0.0, 1.0, 0.0],
+            // Slightly above eye level, like a studio viewer.
+            camera_phi: 0.08,
+            // The character is about 2 units tall (Y ~ -0.1..1.9); at this
+            // distance with a 45 degree FOV it fills ~85% of the height.
+            camera_distance: 2.9,
+            camera_target: [0.0, 0.9, 0.0],
         }
     }
 
@@ -357,20 +355,30 @@ impl ApplicationHandler for App {
         let config = RenderConfig::default();
         let mut renderer = Renderer::new(&window, config).expect("Failed to create renderer");
 
+        // The character model is optional: if it is missing, skip it and keep
+        // setting up the engine. (`return` here used to abort `resumed`, which
+        // dropped the window and left the engine running with nothing to draw.)
         #[cfg(feature = "animation")]
-        {
-            let model_path = r"3d-models\toonanime_male_character_-_idle_fight_meshy\toonanime_male_character_-_idle_fight_meshy.glb";
-            let scene = match rend3::gltf_loader::load_gltf_scene(model_path) {
+        'character: {
+            let model_path = std::path::Path::new("3d-models")
+                .join("toonanime_male_character_-_idle_fight_meshy")
+                .join("toonanime_male_character_-_idle_fight_meshy.glb");
+            let scene = match rend3::gltf_loader::load_gltf_scene(&model_path.to_string_lossy()) {
                 Ok(s) => s,
                 Err(e) => {
                     tracing::warn!("failed to load character model: {e}");
-                    return;
+                    break 'character;
                 }
             };
             let Some(first_mesh) = scene.meshes.first() else {
-                return;
+                tracing::warn!("character model has no meshes");
+                break 'character;
             };
-            let instance_ptr = renderer.instance().map(|i| i as *const _).ok_or(()).unwrap();
+            let instance_ptr = renderer
+                .instance()
+                .map(|i| i as *const _)
+                .ok_or(())
+                .unwrap();
             match renderer.upload_mesh(&first_mesh.mesh, unsafe { &*instance_ptr }) {
                 Ok(handle) => {
                     self.character_mesh_handle = Some(handle);
@@ -393,18 +401,28 @@ impl ApplicationHandler for App {
                     );
                     tracing::info!(
                         "mesh AABB: min={:?} max={:?} extent=[{:.2}, {:.2}, {:.2}]",
-                        mesh_min, mesh_max,
+                        mesh_min,
+                        mesh_max,
                         mesh_max[0] - mesh_min[0],
                         mesh_max[1] - mesh_min[1],
                         mesh_max[2] - mesh_min[2],
                     );
                     // Upload texture if present.
                     if let Some(tex) = &first_mesh.material.base_color_texture {
-                        let instance_ptr = renderer.instance().map(|i| i as *const _).ok_or(()).unwrap();
-                        match renderer.upload_texture(tex.width, tex.height, &tex.pixels, unsafe { &*instance_ptr }) {
+                        let instance_ptr = renderer
+                            .instance()
+                            .map(|i| i as *const _)
+                            .ok_or(())
+                            .unwrap();
+                        match renderer.upload_texture(tex.width, tex.height, &tex.pixels, unsafe {
+                            &*instance_ptr
+                        }) {
                             Ok(tex_handle) => {
                                 self.character_texture_handle = Some(tex_handle);
-                                tracing::info!("uploaded character texture (handle={})", tex_handle);
+                                tracing::info!(
+                                    "uploaded character texture (handle={})",
+                                    tex_handle
+                                );
                             }
                             Err(e) => tracing::warn!("failed to upload character texture: {e}"),
                         }
@@ -527,30 +545,42 @@ impl ApplicationHandler for App {
         session
             .world_mut()
             .add_component(scene_root, RenderQueue::default());
-            // Camera orbit around character at origin.
-            session.world_mut().add_component(
-                scene_root,
-                Camera {
-                    mode: rend3::camera::CameraMode::orbit(self.camera_theta, self.camera_phi, self.camera_distance, self.camera_target),
-                },
-            );
+        // Camera orbit around character at origin.
+        session.world_mut().add_component(
+            scene_root,
+            Camera {
+                mode: rend3::camera::CameraMode::orbit(
+                    self.camera_theta,
+                    self.camera_phi,
+                    self.camera_distance,
+                    self.camera_target,
+                ),
+            },
+        );
 
         #[cfg(feature = "animation")]
-        if let (Some(handle), Some(skeletal)) = (&self.character_mesh_handle, &self.character_skeletal) {
+        if let (Some(handle), Some(skeletal)) =
+            (&self.character_mesh_handle, &self.character_skeletal)
+        {
             let char_id = session.world_mut().spawn(());
-            session.world_mut().add_component(char_id, Transform {
-                position: [0.0, 0.0, 0.0],
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                scale: [0.01, 0.01, 0.01] // Mixamo: 100x scale, scaled to ~2m
-                ,
-            });
-            session.world_mut().add_component(char_id, MeshRef {
-                mesh_handle: *handle,
-                base_color: [1.0, 1.0, 1.0, 1.0],
-                metallic: 0.0,
-                roughness: 0.5,
-                base_color_texture: self.character_texture_handle,
-            });
+            session.world_mut().add_component(
+                char_id,
+                Transform {
+                    position: [0.0, 0.0, 0.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [0.01, 0.01, 0.01], // Mixamo: 100x scale, scaled to ~2m
+                },
+            );
+            session.world_mut().add_component(
+                char_id,
+                MeshRef {
+                    mesh_handle: *handle,
+                    base_color: [1.0, 1.0, 1.0, 1.0],
+                    metallic: 0.0,
+                    roughness: 0.5,
+                    base_color_texture: self.character_texture_handle,
+                },
+            );
 
             // Attach skeletal mesh for bone-driven animation (rest pose).
             use animation::SkeletalMesh;
@@ -559,34 +589,45 @@ impl ApplicationHandler for App {
                 let parent = skeletal.bone_parents.get(i).and_then(|p| *p);
                 let _ = sm.add_bone_with_parent(*ibm, parent);
             }
-            session.world_mut().add_component(char_id, engine_core::components::SkeletalMeshComponent {
-                skeletal: sm,
-                bone_animations: {
-                    let mut per_bone: Vec<Option<animation::Animation>> =
-                        vec![None; skeletal.bone_count as usize];
-                    for (i, bone_anim) in skeletal.animations.iter().enumerate() {
-                        if let Some(ba) = bone_anim {
-                            let mut a = animation::Animation::new(skeletal.duration);
-                            for (t, v) in ba.position_times.iter().zip(&ba.position_values) {
-                                a.add_position_key(*t, cgmath::Vector3::new(v[0], v[1], v[2]));
+            sm.bone_rest_locals = skeletal.bone_rest_locals.clone();
+            session.world_mut().add_component(
+                char_id,
+                engine_core::components::SkeletalMeshComponent {
+                    skeletal: sm,
+                    bone_animations: {
+                        let mut per_bone: Vec<Option<animation::Animation>> =
+                            vec![None; skeletal.bone_count as usize];
+                        for (i, bone_anim) in skeletal.animations.iter().enumerate() {
+                            if let Some(ba) = bone_anim {
+                                let mut a = animation::Animation::new(skeletal.duration);
+                                for (t, v) in ba.position_times.iter().zip(&ba.position_values) {
+                                    a.add_position_key(*t, cgmath::Vector3::new(v[0], v[1], v[2]));
+                                }
+                                for (t, v) in ba.rotation_times.iter().zip(&ba.rotation_values) {
+                                    a.add_rotation_key(
+                                        *t,
+                                        cgmath::Quaternion::new(v[3], v[0], v[1], v[2]),
+                                    );
+                                }
+                                per_bone[i] = Some(a);
                             }
-                            for (t, v) in ba.rotation_times.iter().zip(&ba.rotation_values) {
-                                a.add_rotation_key(
-                                    *t,
-                                    cgmath::Quaternion::new(v[3], v[0], v[1], v[2]),
-                                );
-                            }
-                            per_bone[i] = Some(a);
                         }
-                    }
-                    let anim_count = per_bone.iter().filter(|a| a.is_some()).count();
-                    tracing::info!("got Mixamo animation (duration={:.1}s, {} bones animated)",
-                        skeletal.duration, anim_count);
-                    per_bone
+                        let anim_count = per_bone.iter().filter(|a| a.is_some()).count();
+                        tracing::info!(
+                            "got Mixamo animation (duration={:.1}s, {} bones animated)",
+                            skeletal.duration,
+                            anim_count
+                        );
+                        per_bone
+                    },
+                    time: 0.0,
                 },
-                time: 0.0,
-            });
-            tracing::info!("spawned character (id={}, bones={})", char_id, skeletal.bone_count);
+            );
+            tracing::info!(
+                "spawned character (id={}, bones={})",
+                char_id,
+                skeletal.bone_count
+            );
 
             // Compute character center from IBM positions. The bones are at Y
             // range from hips to head. Average of bone Y positions gives the
@@ -594,7 +635,9 @@ impl ApplicationHandler for App {
             // IBMs are already in their original glTF scale (~100 for Mixamo,
             // so bone Y is in the ~[-100, 100] range). The model transform on
             // the entity (scale 0.01) handles the world-space scaling.
-            let y_sum: f32 = skeletal.inverse_bind_matrices.iter()
+            let y_sum: f32 = skeletal
+                .inverse_bind_matrices
+                .iter()
                 .map(|ibm| -ibm.w.y)
                 .sum();
             let y_avg: f32 = if !skeletal.inverse_bind_matrices.is_empty() {
@@ -602,15 +645,21 @@ impl ApplicationHandler for App {
             } else {
                 0.0
             };
-            let y_min: f32 = skeletal.inverse_bind_matrices.iter()
+            let y_min: f32 = skeletal
+                .inverse_bind_matrices
+                .iter()
                 .map(|ibm| -ibm.w.y)
                 .fold(f32::MAX, f32::min);
-            let y_max: f32 = skeletal.inverse_bind_matrices.iter()
+            let y_max: f32 = skeletal
+                .inverse_bind_matrices
+                .iter()
                 .map(|ibm| -ibm.w.y)
                 .fold(f32::MIN, f32::max);
             tracing::info!(
                 "character IBM positions: y_min={:.2} y_max={:.2} y_avg={:.2}",
-                y_min, y_max, y_avg,
+                y_min,
+                y_max,
+                y_avg,
             );
         }
 
@@ -1002,10 +1051,14 @@ impl ApplicationHandler for App {
                     // directly.
                     #[cfg(feature = "animation")]
                     {
+                        // dt = 0: only evaluate the pose here. Playback time
+                        // advances in `animation_system` on each fixed step;
+                        // advancing it per rendered frame made the animation
+                        // run (render fps / 60) times too fast.
                         let bone_matrices = if let Some(ref mut session) = self.game_session {
-                            bone_matrices_system(session.world_mut(), FIXED_DT)
+                            bone_matrices_system(session.world_mut(), 0.0)
                         } else if let Some(ref mut session) = self.ggrs_session {
-                            bone_matrices_system(session.world_mut(), FIXED_DT)
+                            bone_matrices_system(session.world_mut(), 0.0)
                         } else {
                             Vec::new()
                         };
@@ -1073,21 +1126,37 @@ impl ApplicationHandler for App {
                             });
                     }
 
-                    let mut scene = Scene::default();
-                    scene.ambient_light = [0.2, 0.2, 0.25];
+                    // Three-point studio lighting. The camera looks from +Z,
+                    // so "front" is +Z. Directional positions give the
+                    // direction the light comes from.
+                    let mut scene = Scene {
+                        ambient_light: [0.30, 0.30, 0.32],
+                        ..Default::default()
+                    };
 
+                    // Key: warm, from the front-right and above.
                     scene.lights.push(Light {
-                        position: [0.0, 4.0, -3.0],
-                        color: [1.0, 0.95, 0.85],
-                        intensity: 2.0,
+                        position: [2.0, 4.0, 3.0],
+                        color: [1.0, 0.96, 0.9],
+                        intensity: 2.4,
                         light_type: LightType::Directional,
-                        casts_shadows: true,
+                        casts_shadows: false,
                     });
+                    // Fill: cool and softer, from the front-left.
                     scene.lights.push(Light {
-                        position: [3.0, 1.0, 0.0],
-                        color: [0.4, 0.5, 0.8],
-                        intensity: 0.8,
-                        light_type: LightType::Point,
+                        position: [-3.0, 1.5, 2.0],
+                        color: [0.85, 0.9, 1.0],
+                        intensity: 0.9,
+                        light_type: LightType::Directional,
+                        casts_shadows: false,
+                    });
+                    // Rim: from behind, to separate the silhouette from the
+                    // background.
+                    scene.lights.push(Light {
+                        position: [0.0, 3.0, -4.0],
+                        color: [1.0, 1.0, 1.0],
+                        intensity: 1.2,
+                        light_type: LightType::Directional,
                         casts_shadows: false,
                     });
 

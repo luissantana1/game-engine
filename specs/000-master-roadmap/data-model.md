@@ -108,6 +108,9 @@ RollbackSession {
     frame: u64,
     state_history: RingBuffer<(u64, WorldSnapshot)>,
 }
+// 2026-12-13: implemented by GGRS. Snapshots are saved/loaded through
+// GGRS `SaveGameState`/`LoadGameState` requests (`ggrs_session.rs`);
+// there is no engine-side state ring buffer.
 
 RollbackComponent<T> {
     register: fn(TypeId) -> RollbackFn,

@@ -25,13 +25,13 @@ pub mod skeletal;
 #[cfg(feature = "skeletal")]
 pub mod vulkan;
 
-pub use animation::{blend_vec3, slerp, Animation, RotKeyframe};
+pub use animation::{Animation, RestPose, RotKeyframe, blend_vec3, slerp};
 pub use animator::Animator;
 pub use error::AnimationError;
 pub use keyframe::Keyframe;
 pub use player::AnimationPlayer;
 #[cfg(feature = "skeletal")]
-pub use skeletal::{SkeletalMesh, MAX_BONES};
+pub use skeletal::{MAX_BONES, SkeletalMesh};
 #[cfg(feature = "skeletal")]
 pub use vulkan::model_matrix_ubo;
 

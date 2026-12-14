@@ -4,11 +4,9 @@ use rollback_net::input::direction;
 use rollback_net::input_buffer::FrameInputs;
 use rollback_net::schedule::{FIXED_DT, FrameMeta};
 
-use crate::components::{
-    Camera, MeshRef, MoveDir, Player, RenderQueue, Transform, Velocity,
-};
 #[cfg(feature = "animation")]
 use crate::components::{AnimatorComponent, SkeletalMeshComponent};
+use crate::components::{Camera, MeshRef, MoveDir, Player, RenderQueue, Transform, Velocity};
 
 /// Movement speed in world units per second.
 pub const PLAYER_SPEED: f32 = 3.0;
@@ -179,6 +177,19 @@ pub fn animation_system(world: &mut World, dt: f32) -> u64 {
         }
         count += 1;
     }
+
+    // Advance skeletal playback on the same fixed step, so it plays at real
+    // speed regardless of render frame rate and is part of the simulated
+    // (rollback-checksummed) state.
+    let skeletal_ids: Vec<_> = world
+        .query::<SkeletalMeshComponent>()
+        .map(|(id, _)| id)
+        .collect();
+    for id in skeletal_ids {
+        if let Some(comp) = world.get_mut::<SkeletalMeshComponent>(id) {
+            comp.time += dt;
+        }
+    }
     count
 }
 
@@ -193,6 +204,8 @@ pub fn animation_system(world: &mut World, dt: f32) -> u64 {
 /// Returns the bone matrices to upload, or an empty Vec if no
 /// skeletal mesh entity exists.
 #[cfg(feature = "animation")]
+/// Pass `dt = 0.0` from the render loop: playback time is advanced by
+/// [`animation_system`] on each fixed simulation step.
 pub fn bone_matrices_system(world: &mut World, dt: f32) -> Vec<cgmath::Matrix4<f32>> {
     use animation::Animation;
 
@@ -217,22 +230,22 @@ pub fn bone_matrices_system(world: &mut World, dt: f32) -> Vec<cgmath::Matrix4<f
                     .unwrap_or_default()
             })
             .collect();
-        // Wrap time per animation duration (looping).
-        let times: Vec<f32> = animations
-            .iter()
-            .map(|a| {
-                if a.duration > 0.0 {
-                    (comp.time % a.duration + a.duration) % a.duration
-                } else {
-                    comp.time
-                }
-            })
-            .collect();
+        // Loop every bone on the whole clip's length. Wrapping per bone would
+        // desync bones whose tracks are shorter than the clip (and single-key
+        // tracks have a duration of 0).
+        let clip_duration = animations.iter().map(|a| a.duration).fold(0.0f32, f32::max);
+        let clip_time = if clip_duration > 0.0 {
+            comp.time.rem_euclid(clip_duration)
+        } else {
+            0.0
+        };
+        let times = vec![clip_time; animations.len()];
         (animations, times, comp.skeletal.clone())
     };
 
     let anim_refs: Vec<&Animation> = animations.iter().collect();
-    let result = mesh.evaluate_bone_transforms(&anim_refs, &times)
+    let result = mesh
+        .evaluate_bone_transforms(&anim_refs, &times)
         .unwrap_or_default();
 
     // Diagnostic: log bone matrix AABB so we can see if `world * IBM`
@@ -247,13 +260,22 @@ pub fn bone_matrices_system(world: &mut World, dt: f32) -> Vec<cgmath::Matrix4<f
         let mut z_max = f32::MIN;
         for m in &result {
             let t = m.w;
-            x_min = x_min.min(t.x); x_max = x_max.max(t.x);
-            y_min = y_min.min(t.y); y_max = y_max.max(t.y);
-            z_min = z_min.min(t.z); z_max = z_max.max(t.z);
+            x_min = x_min.min(t.x);
+            x_max = x_max.max(t.x);
+            y_min = y_min.min(t.y);
+            y_max = y_max.max(t.y);
+            z_min = z_min.min(t.z);
+            z_max = z_max.max(t.z);
         }
         tracing::info!(
             "BONE-MATRIX AABB: x=[{:.3},{:.3}] y=[{:.3},{:.3}] z=[{:.3},{:.3}] ({} bones)",
-            x_min, x_max, y_min, y_max, z_min, z_max, result.len(),
+            x_min,
+            x_max,
+            y_min,
+            y_max,
+            z_min,
+            z_max,
+            result.len(),
         );
     }
 
@@ -267,8 +289,14 @@ pub fn bone_matrices_system(world: &mut World, dt: f32) -> Vec<cgmath::Matrix4<f
             tracing::info!(
                 "SYS-DIAG bone[{}]: time={:.4}s duration={:.3}s rot_keys={} pos_keys={} \
                 rot_count={} pos_count={} first_rot_time={:?}",
-                i, times[i], anim.duration, has_rot, has_pos,
-                anim.rotation_keys.len(), anim.position_keys.len(), rk,
+                i,
+                times[i],
+                anim.duration,
+                has_rot,
+                has_pos,
+                anim.rotation_keys.len(),
+                anim.position_keys.len(),
+                rk,
             );
             found_animated = true;
             break;
@@ -298,9 +326,7 @@ fn decompose_matrix(m: cgmath::Matrix4<f32>) -> Transform {
     // Matrix3 doesn't have a direct constructor from Matrix4 in cgmath
     // 0.18, so build it column-by-column from the upper-left 3x3.
     let upper = Matrix3::new(
-        m.x.x, m.x.y, m.x.z,
-        m.y.x, m.y.y, m.y.z,
-        m.z.x, m.z.y, m.z.z,
+        m.x.x, m.x.y, m.x.z, m.y.x, m.y.y, m.y.z, m.z.x, m.z.y, m.z.z,
     );
 
     let scale = Vector3::new(
@@ -580,7 +606,9 @@ mod tests {
             assert!(
                 (decomposed.position[i] - original.position[i]).abs() < 1e-4,
                 "position[{}] = {} expected {}",
-                i, decomposed.position[i], original.position[i]
+                i,
+                decomposed.position[i],
+                original.position[i]
             );
         }
         // Scale should match exactly.
@@ -588,7 +616,9 @@ mod tests {
             assert!(
                 (decomposed.scale[i] - original.scale[i]).abs() < 1e-4,
                 "scale[{}] = {} expected {}",
-                i, decomposed.scale[i], original.scale[i]
+                i,
+                decomposed.scale[i],
+                original.scale[i]
             );
         }
         // Rotation: compare via the resulting matrix.
@@ -601,7 +631,10 @@ mod tests {
                 assert!(
                     (a - b).abs() < 1e-3,
                     "matrix[{}][{}] = {} expected {}",
-                    col, row, b, a
+                    col,
+                    row,
+                    b,
+                    a
                 );
             }
         }

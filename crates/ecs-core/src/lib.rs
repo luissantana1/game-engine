@@ -1,125 +1,124 @@
+//! Archetype-based ECS used by the rollback engine.
+//!
+//! Components are stored as typed values (`Vec<T>` per archetype column), never
+//! as raw bytes, so the crate contains no `unsafe` code. Snapshots `Clone` every
+//! component, which keeps heap-owning components (`Vec`, `String`, ...) correct
+//! across save/restore cycles.
+
+#![forbid(unsafe_code)]
+
 pub mod error;
+pub mod hash;
 pub mod snapshot;
+pub mod storage;
 pub mod world;
 
 use serde::{Deserialize, Serialize};
 use std::any::TypeId;
 use std::collections::HashMap;
-use std::marker::PhantomData;
-use std::sync::LazyLock;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{LazyLock, Mutex};
 
-/// Unique identifier for an entity in the ECS world.
+pub use hash::{StableHash, StableHasher};
+pub use snapshot::{ComponentChecksumFn, WorldSnapshot};
+pub use storage::{Archetype, QueryIter};
+
+/// Unique identifier for an entity in the ECS world. IDs start at 1 and are
+/// never reused within a world.
 pub type EntityId = u64;
 /// Identifies a unique archetype (set of component types).
 pub type ArchetypeId = u16;
-/// Identifies a component type for archetype column mapping.
-pub type ComponentTypeId = u32;
+/// Stable identifier for a component type. See [`type_to_component_id`].
+pub type ComponentTypeId = u64;
 
-/// Marker trait for types that can be stored as ECS components.
-pub trait Component: 'static + Send + Sync {}
-/// Marker trait for bundles of components used during entity spawning.
+/// Types that can be stored as ECS components.
+///
+/// `Clone` is required because world snapshots (used for rollback) clone every
+/// component.
+pub trait Component: 'static + Send + Sync + Clone {}
+impl<T: 'static + Send + Sync + Clone> Component for T {}
+
+/// Marker trait for the (currently ignored) bundle argument of
+/// [`World::spawn`](world::World::spawn). Pass `()` and add components with
+/// [`World::add_component`](world::World::add_component).
 pub trait ComponentBundle: 'static + Send + Sync {}
-
-impl<T: 'static + Send + Sync> Component for T {}
 impl<T: 'static + Send + Sync> ComponentBundle for T {}
 
-/// Iterator over entities with a specific component type.
-pub struct QueryIter<'a, T> {
-    archetype_index: usize,
-    entity_index: usize,
-    archetypes: &'a [Archetype],
-    type_id: ComponentTypeId,
-    _phantom: PhantomData<&'a T>,
-}
-
-impl<'a, T: Component> Iterator for QueryIter<'a, T> {
-    type Item = (EntityId, &'a T);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        while self.archetype_index < self.archetypes.len() {
-            let arch = &self.archetypes[self.archetype_index];
-            if arch.component_types.contains(&self.type_id)
-                && self.entity_index < arch.entities.len()
-            {
-                let entity_id = arch.entities[self.entity_index];
-                if let Some(col) = arch.columns.get(&self.type_id) {
-                    let bytes = &col[self.entity_index];
-                    let component = unsafe { &*(bytes.as_ptr().cast::<T>()) };
-                    self.entity_index += 1;
-                    return Some((entity_id, component));
-                }
-            }
-            self.archetype_index += 1;
-            self.entity_index = 0;
-        }
-        None
-    }
-}
-
-/// Global registry mapping TypeId → ComponentTypeId for runtime component identification.
-static COMPONENT_TYPE_REGISTRY: LazyLock<Mutex<HashMap<TypeId, ComponentTypeId>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-static NEXT_TYPE_ID: AtomicU32 = AtomicU32::new(1);
-
+/// Returns the stable [`ComponentTypeId`] for `T`.
+///
+/// The ID is a 64-bit FNV-1a hash of [`std::any::type_name`], so it does not
+/// depend on the order in which types are first used. Every peer running the
+/// same build therefore agrees on archetype column order and checksums.
+/// (`type_name` output may change between compiler versions, so peers must run
+/// the same build, which rollback netcode requires anyway.)
 pub fn type_to_component_id<T: 'static>() -> ComponentTypeId {
-    let type_id = TypeId::of::<T>();
-    let mut map = COMPONENT_TYPE_REGISTRY.lock().unwrap();
-    *map.entry(type_id)
-        .or_insert_with(|| NEXT_TYPE_ID.fetch_add(1, Ordering::Relaxed))
+    fnv1a_64(std::any::type_name::<T>().as_bytes())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Like [`type_to_component_id`], but also verifies that no other type hashes
+/// to the same ID. Called whenever a new column type is created, which is
+/// rare, so the lock is off the hot path.
+///
+/// # Panics
+///
+/// Panics if two distinct types share a stable ID.
+pub(crate) fn checked_component_id<T: 'static>() -> ComponentTypeId {
+    static SEEN: LazyLock<Mutex<HashMap<ComponentTypeId, (TypeId, &'static str)>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    let id = type_to_component_id::<T>();
+    let type_id = TypeId::of::<T>();
+    let name = std::any::type_name::<T>();
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let (existing, existing_name) = *seen.entry(id).or_insert((type_id, name));
+    assert!(
+        existing == type_id,
+        "component type ID collision: `{existing_name}` and `{name}` both hash to {id:#x}"
+    );
+    id
+}
+
+const fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut i = 0;
+    while i < bytes.len() {
+        hash ^= bytes[i] as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        i += 1;
+    }
+    hash
+}
+
+/// Per-entity bookkeeping. Indexed by `id - 1` inside [`world::World`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityMeta {
     pub id: EntityId,
+    /// Incremented each time the entity is despawned.
     pub generation: u32,
+    /// `None` once the entity has been despawned.
     pub archetype: Option<ArchetypeId>,
+    /// Row of the entity inside its archetype's columns.
+    pub row: u32,
 }
 
-#[derive(Debug, Clone)]
-pub struct Archetype {
-    pub id: ArchetypeId,
-    pub component_types: Vec<ComponentTypeId>,
-    pub entities: Vec<EntityId>,
-    pub columns: HashMap<ComponentTypeId, Vec<Vec<u8>>>,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl Archetype {
-    pub fn new(id: ArchetypeId, component_types: Vec<ComponentTypeId>) -> Self {
-        Self {
-            id,
-            component_types: {
-                let mut types = component_types;
-                types.sort();
-                types.dedup();
-                types
-            },
-            entities: Vec::new(),
-            columns: HashMap::new(),
-        }
+    #[test]
+    fn component_ids_are_stable_and_distinct() {
+        struct A;
+        struct B;
+        assert_eq!(type_to_component_id::<A>(), type_to_component_id::<A>());
+        assert_ne!(type_to_component_id::<A>(), type_to_component_id::<B>());
+        // Independent of first-use order: the ID is a pure function of the name.
+        assert_eq!(
+            type_to_component_id::<A>(),
+            fnv1a_64(std::any::type_name::<A>().as_bytes())
+        );
     }
 
-    pub fn entity_count(&self) -> u32 {
-        self.entities.len() as u32
+    #[test]
+    fn checked_component_id_matches_unchecked() {
+        assert_eq!(checked_component_id::<u32>(), type_to_component_id::<u32>());
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct ArchetypeSnapshot {
-    pub archetype_id: ArchetypeId,
-    pub component_types: Vec<ComponentTypeId>,
-    pub column_data: Vec<Vec<u8>>,
-    pub entity_count: u32,
-    pub entity_ids: Vec<EntityId>,
-}
-
-#[derive(Debug, Clone)]
-pub struct WorldSnapshot {
-    pub frame: u64,
-    pub archetype_data: Vec<ArchetypeSnapshot>,
-    pub checksum: u64,
-    pub next_id: u64,
-    pub next_archetype_id: ArchetypeId,
-    pub entity_metadata: Vec<EntityMeta>,
 }

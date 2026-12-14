@@ -5,7 +5,7 @@ pub mod manifest;
 pub mod overlay;
 pub mod resolver;
 
-pub use deps::{resolve_dependencies, ModDependencyError, ModSet};
+pub use deps::{ModDependencyError, ModSet, resolve_dependencies};
 pub use error::ModError;
 pub use filter::ModFilter;
 pub use manifest::ModManifest;

@@ -4,8 +4,15 @@
 **Source doc**: [../../../documentation/vulkanalia_full_animation_system.md](../../../documentation/vulkanalia_full_animation_system.md)
 **Plan**: [plan-animation-system.md](plan-animation-system.md)
 **Contract**: [contracts/animation-system-interface.md](contracts/animation-system-interface.md)
-**Status**: Draft (not implemented). Spec scope revised 2026-06-24 to
-defer fighting game frame system to its own spec.
+**Status**: Implemented (reconciled 2026-12-13). Phases 1–6 exist in
+`crates/animation` (`AnimationPlayer`, `slerp`, `blend_vec3`, `Animator`,
+`SkeletalMesh`, `model_matrix_ubo`) and drive the glTF character in
+engine-core. 2026-12-13 fixes: playback advanced on the fixed 60 Hz step
+(was per rendered frame); channels missing from a bone's animation keep
+the glTF rest value (`Animation::evaluate_with_rest`,
+`SkeletalMesh::bone_rest_locals`); all bones loop on the clip duration.
+Spec scope revised 2026-06-24 to defer the fighting-game frame system to
+its own spec.
 
 ## Overview
 

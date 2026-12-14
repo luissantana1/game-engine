@@ -1,15 +1,24 @@
+use std::collections::HashMap;
+
+use crate::storage::{Column, TypedColumn};
 use crate::{
     Archetype, ArchetypeId, Component, ComponentBundle, ComponentTypeId, EntityId, EntityMeta,
-    QueryIter, type_to_component_id,
+    QueryIter, checked_component_id, type_to_component_id,
 };
-use std::collections::HashMap;
-use std::marker::PhantomData;
 
+/// The ECS world: entities, their components grouped by archetype, and the
+/// bookkeeping needed to find them in O(1).
+///
+/// Invariants:
+/// - `entity_metadata[i].id == i + 1`, and `next_id == entity_metadata.len() + 1`.
+/// - `archetypes[i].id == i`.
+/// - A live entity `e` (with `meta.archetype == Some(a)`) sits at
+///   `archetypes[a].entities[meta.row]`.
+#[derive(Clone)]
 pub struct World {
-    pub archetypes: Vec<Archetype>,
-    pub entity_metadata: Vec<EntityMeta>,
+    pub(crate) archetypes: Vec<Archetype>,
+    pub(crate) entity_metadata: Vec<EntityMeta>,
     pub(crate) next_id: u64,
-    pub(crate) next_archetype_id: ArchetypeId,
     pub(crate) archetype_map: HashMap<Vec<ComponentTypeId>, ArchetypeId>,
 }
 
@@ -19,269 +28,250 @@ impl Default for World {
     }
 }
 
+impl std::fmt::Debug for World {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("World")
+            .field("archetypes", &self.archetypes)
+            .field("entity_metadata", &self.entity_metadata)
+            .field("next_id", &self.next_id)
+            .finish()
+    }
+}
+
 impl World {
     pub fn new() -> Self {
         Self {
             archetypes: Vec::new(),
             entity_metadata: Vec::new(),
             next_id: 1,
-            next_archetype_id: 0,
             archetype_map: HashMap::new(),
         }
     }
 
+    /// Spawn an entity with no components. The bundle argument is ignored;
+    /// add components with [`World::add_component`].
     pub fn spawn(&mut self, _components: impl ComponentBundle) -> EntityId {
         let id = self.next_id;
         self.next_id += 1;
 
-        let meta = EntityMeta {
+        let arch = self.empty_archetype();
+        let row = self.archetypes[arch].entities.len();
+        self.archetypes[arch].entities.push(id);
+        self.entity_metadata.push(EntityMeta {
             id,
             generation: 0,
-            archetype: None,
-        };
-        self.entity_metadata.push(meta);
-
-        let archetype_id = self.ensure_archetype(Vec::new());
-        let archetype = &mut self.archetypes[archetype_id as usize];
-        archetype.entities.push(id);
-        if let Some(meta) = self.entity_metadata.iter_mut().find(|m| m.id == id) {
-            meta.archetype = Some(archetype_id);
-        }
-
+            archetype: Some(arch as ArchetypeId),
+            row: row as u32,
+        });
         id
     }
 
+    /// Remove an entity and drop all of its components. No-op if the entity
+    /// does not exist or is already despawned.
     pub fn despawn(&mut self, entity: EntityId) {
-        if let Some(meta) = self.entity_metadata.iter_mut().find(|m| m.id == entity) {
-            meta.generation += 1;
-            if let Some(archetype_id) = meta.archetype {
-                let archetype = &mut self.archetypes[archetype_id as usize];
-                if let Some(pos) = archetype.entities.iter().position(|e| *e == entity) {
-                    archetype.entities.remove(pos);
-                    for col in archetype.columns.values_mut() {
-                        if pos < col.len() {
-                            col.remove(pos);
-                        }
-                    }
-                }
-            }
-            meta.archetype = None;
-        }
+        let Some((arch, row)) = self.location(entity) else {
+            return;
+        };
+        self.remove_row(arch, row);
+        let idx = (entity - 1) as usize;
+        let meta = &mut self.entity_metadata[idx];
+        meta.archetype = None;
+        meta.row = 0;
+        meta.generation += 1;
+    }
+
+    pub fn is_alive(&self, entity: EntityId) -> bool {
+        self.location(entity).is_some()
     }
 
     pub fn archetype(&self, id: ArchetypeId) -> Option<&Archetype> {
         self.archetypes.get(id as usize)
     }
 
+    pub fn archetypes(&self) -> &[Archetype] {
+        &self.archetypes
+    }
+
+    /// Metadata for every entity ever spawned (including despawned ones),
+    /// ordered by entity ID.
+    pub fn entity_metadata(&self) -> &[EntityMeta] {
+        &self.entity_metadata
+    }
+
     pub fn query<T: Component>(&self) -> QueryIter<'_, T> {
-        QueryIter {
-            archetype_index: 0,
-            entity_index: 0,
-            archetypes: &self.archetypes,
-            type_id: type_to_component_id::<T>(),
-            _phantom: PhantomData,
-        }
+        QueryIter::new(&self.archetypes)
     }
 
     pub fn get<T: Component>(&self, entity: EntityId) -> Option<&T> {
-        let meta = self.entity_metadata.iter().find(|m| m.id == entity)?;
-        let arch = self.archetypes.get(meta.archetype? as usize)?;
-        let pos = arch.entities.iter().position(|e| *e == entity)?;
-        let col = arch.columns.get(&type_to_component_id::<T>())?;
-        let bytes = col.get(pos)?;
-        Some(unsafe { &*(bytes.as_ptr().cast::<T>()) })
+        let (arch, row) = self.location(entity)?;
+        self.archetypes[arch].column::<T>()?.get(row)
     }
 
     pub fn get_mut<T: Component>(&mut self, entity: EntityId) -> Option<&mut T> {
-        let type_id = type_to_component_id::<T>();
-        let pos = self.entity_metadata.iter().position(|m| m.id == entity)?;
-        let meta = &self.entity_metadata[pos];
-        let arch_id = meta.archetype?;
-        let arch = &mut self.archetypes[arch_id as usize];
-        let entity_pos = arch.entities.iter().position(|e| *e == entity)?;
-        let col = arch.columns.get_mut(&type_id)?;
-        let bytes = col.get_mut(entity_pos)?;
-        Some(unsafe { &mut *(bytes.as_mut_ptr().cast::<T>()) })
+        let (arch, row) = self.location(entity)?;
+        self.archetypes[arch].column_mut::<T>()?.get_mut(row)
     }
 
+    /// Add `component` to `entity`, replacing any existing component of the
+    /// same type. No-op if the entity does not exist or is despawned.
     pub fn add_component<T: Component>(&mut self, entity: EntityId, component: T) {
-        let type_id = type_to_component_id::<T>();
-        let bytes = unsafe {
-            std::slice::from_raw_parts(
-                (&component as *const T).cast::<u8>(),
-                std::mem::size_of::<T>(),
-            )
-            .to_vec()
-        };
-        std::mem::forget(component);
-
-        let meta_pos = self.entity_metadata.iter().position(|m| m.id == entity);
-        let meta_pos = match meta_pos {
-            Some(p) => p,
-            None => return,
+        let Some((arch, row)) = self.location(entity) else {
+            return;
         };
 
-        let old_arch_id = self.entity_metadata[meta_pos].archetype;
-        let old_types: Vec<ComponentTypeId> = old_arch_id
-            .map(|id| self.archetypes[id as usize].component_types.clone())
-            .unwrap_or_default();
-
-        let mut new_types = old_types.clone();
-        if !new_types.contains(&type_id) {
-            new_types.push(type_id);
+        if let Some(slot) = self.archetypes[arch]
+            .column_mut::<T>()
+            .and_then(|col| col.get_mut(row))
+        {
+            *slot = component;
+            return;
         }
 
-        let new_types_clone = new_types.clone();
-        let new_arch_id = self.ensure_archetype(new_types);
-
-        if old_arch_id != Some(new_arch_id) {
-            if let Some(old_id) = old_arch_id {
-                let old_entity_pos = {
-                    let old_arch = &self.archetypes[old_id as usize];
-                    old_arch.entities.iter().position(|e| *e == entity)
-                };
-
-                let mut old_component_data: Vec<(ComponentTypeId, Vec<u8>)> = Vec::new();
-                if let Some(pos) = old_entity_pos {
-                    let old_arch = &self.archetypes[old_id as usize];
-                    for &tid in &old_arch.component_types {
-                        if tid != type_id
-                            && new_types_clone.contains(&tid)
-                            && let Some(col) = old_arch.columns.get(&tid)
-                            && pos < col.len()
-                        {
-                            old_component_data.push((tid, col[pos].clone()));
-                        }
-                    }
-                }
-
-                let old_arch = &mut self.archetypes[old_id as usize];
-                if let Some(pos) = old_arch.entities.iter().position(|e| *e == entity) {
-                    old_arch.entities.remove(pos);
-                    for col in old_arch.columns.values_mut() {
-                        if pos < col.len() {
-                            col.remove(pos);
-                        }
-                    }
-                }
-
-                if old_id != new_arch_id {
-                    let new_arch = &mut self.archetypes[new_arch_id as usize];
-                    for (tid, data) in old_component_data {
-                        new_arch.columns.entry(tid).or_default().push(data);
-                    }
-                    new_arch.columns.entry(type_id).or_default().push(bytes);
-                    new_arch.entities.push(entity);
-                }
-            }
-        } else {
-            let arch = &mut self.archetypes[new_arch_id as usize];
-            arch.columns.entry(type_id).or_default().push(bytes);
-        }
-
-        self.entity_metadata[meta_pos].archetype = Some(new_arch_id);
+        let target = self.archetype_with_added::<T>(arch);
+        let new_row = self.move_entity(entity, arch, row, target);
+        self.archetypes[target]
+            .column_mut::<T>()
+            .expect("target archetype has the added column")
+            .push(component);
+        debug_assert_eq!(self.archetypes[target].entities.len(), new_row + 1);
+        #[cfg(debug_assertions)]
+        self.archetypes[target].assert_consistent();
     }
 
+    /// Remove and drop the `T` component from `entity`, if present.
     pub fn remove_component<T: Component>(&mut self, entity: EntityId) {
+        let Some((arch, row)) = self.location(entity) else {
+            return;
+        };
         let type_id = type_to_component_id::<T>();
-
-        let meta_pos = self.entity_metadata.iter().position(|m| m.id == entity);
-        let meta_pos = match meta_pos {
-            Some(p) => p,
-            None => return,
-        };
-
-        let old_arch_id = match self.entity_metadata[meta_pos].archetype {
-            Some(id) => id,
-            None => return,
-        };
-
-        let old_types = self.archetypes[old_arch_id as usize]
-            .component_types
-            .clone();
-        if !old_types.contains(&type_id) {
+        if !self.archetypes[arch].has_component(type_id) {
             return;
         }
-
-        let new_types: Vec<ComponentTypeId> = old_types
-            .iter()
-            .copied()
-            .filter(|t| *t != type_id)
-            .collect();
-
-        if new_types.is_empty() {
-            if let Some(pos) = self.archetypes[old_arch_id as usize]
-                .entities
-                .iter()
-                .position(|e| *e == entity)
-            {
-                let arch = &mut self.archetypes[old_arch_id as usize];
-                arch.entities.remove(pos);
-                for col in arch.columns.values_mut() {
-                    if pos < col.len() {
-                        col.remove(pos);
-                    }
-                }
-            }
-            self.entity_metadata[meta_pos].archetype = None;
-            return;
-        }
-
-        let new_arch_id = self.ensure_archetype(new_types);
-
-        let mut component_bytes: Vec<(ComponentTypeId, Vec<u8>)> = Vec::new();
-        {
-            let old_arch = &self.archetypes[old_arch_id as usize];
-            if let Some(pos) = old_arch.entities.iter().position(|e| *e == entity) {
-                for &tid in &old_arch.component_types {
-                    if tid != type_id
-                        && let Some(col) = old_arch.columns.get(&tid)
-                        && pos < col.len()
-                    {
-                        component_bytes.push((tid, col[pos].clone()));
-                    }
-                }
-            }
-        }
-
-        {
-            let old_arch = &mut self.archetypes[old_arch_id as usize];
-            if let Some(pos) = old_arch.entities.iter().position(|e| *e == entity) {
-                old_arch.entities.remove(pos);
-                for col in old_arch.columns.values_mut() {
-                    if pos < col.len() {
-                        col.remove(pos);
-                    }
-                }
-            }
-        }
-
-        if old_arch_id != new_arch_id {
-            let new_arch = &mut self.archetypes[new_arch_id as usize];
-            for (tid, data) in component_bytes {
-                new_arch.columns.entry(tid).or_default().push(data);
-            }
-            new_arch.entities.push(entity);
-        }
-
-        self.entity_metadata[meta_pos].archetype = Some(new_arch_id);
+        let target = self.archetype_with_removed(arch, type_id);
+        self.move_entity(entity, arch, row, target);
+        #[cfg(debug_assertions)]
+        self.archetypes[target].assert_consistent();
     }
 
-    fn ensure_archetype(&mut self, component_types: Vec<ComponentTypeId>) -> ArchetypeId {
-        let mut sorted = component_types;
-        sorted.sort();
-        sorted.dedup();
+    /// `(archetype index, row)` of a live entity.
+    fn location(&self, entity: EntityId) -> Option<(usize, usize)> {
+        let idx = usize::try_from(entity.checked_sub(1)?).ok()?;
+        let meta = self.entity_metadata.get(idx)?;
+        debug_assert_eq!(meta.id, entity);
+        Some((meta.archetype? as usize, meta.row as usize))
+    }
 
-        if let Some(&id) = self.archetype_map.get(&sorted) {
-            return id;
+    fn set_location(&mut self, entity: EntityId, arch: usize, row: usize) {
+        let meta = &mut self.entity_metadata[(entity - 1) as usize];
+        meta.archetype = Some(arch as ArchetypeId);
+        meta.row = row as u32;
+    }
+
+    /// Swap-remove `row` from `arch`, dropping its components, and fix up the
+    /// row of the entity that was moved into its place.
+    fn remove_row(&mut self, arch: usize, row: usize) {
+        let a = &mut self.archetypes[arch];
+        a.entities.swap_remove(row);
+        for col in &mut a.columns {
+            col.swap_remove(row);
         }
+        if let Some(&moved) = a.entities.get(row) {
+            self.set_location(moved, arch, row);
+        }
+    }
 
-        let id = self.next_archetype_id;
-        self.next_archetype_id += 1;
-        let archetype = Archetype::new(id, sorted.clone());
-        self.archetypes.push(archetype);
-        self.archetype_map.insert(sorted, id);
-        id
+    /// Move `entity` (at `row` in `from`) into archetype `to`, carrying over
+    /// every component that `to` also stores and dropping the rest. Returns
+    /// the entity's new row. Components that `to` has but `from` lacks must be
+    /// pushed by the caller.
+    fn move_entity(&mut self, entity: EntityId, from: usize, row: usize, to: usize) -> usize {
+        debug_assert_ne!(from, to);
+        let (src, dst) = two_mut(&mut self.archetypes, from, to);
+
+        src.entities.swap_remove(row);
+        for (i, &type_id) in src.component_types.iter().enumerate() {
+            match dst.column_index(type_id) {
+                Some(j) => src.columns[i].swap_remove_into(row, dst.columns[j].as_mut()),
+                None => src.columns[i].swap_remove(row),
+            }
+        }
+        let new_row = dst.entities.len();
+        dst.entities.push(entity);
+        let moved = src.entities.get(row).copied();
+
+        if let Some(moved) = moved {
+            self.set_location(moved, from, row);
+        }
+        self.set_location(entity, to, new_row);
+        new_row
+    }
+
+    fn empty_archetype(&mut self) -> usize {
+        if let Some(&id) = self.archetype_map.get(&Vec::new()) {
+            return id as usize;
+        }
+        self.push_archetype(Vec::new(), Vec::new())
+    }
+
+    fn archetype_with_added<T: Component>(&mut self, from: usize) -> usize {
+        let type_id = checked_component_id::<T>();
+        let mut types = self.archetypes[from].component_types.clone();
+        let pos = types
+            .binary_search(&type_id)
+            .expect_err("component already present");
+        types.insert(pos, type_id);
+        if let Some(&id) = self.archetype_map.get(&types) {
+            return id as usize;
+        }
+        let mut columns: Vec<Box<dyn Column>> = self.archetypes[from]
+            .columns
+            .iter()
+            .map(|c| c.new_empty())
+            .collect();
+        columns.insert(pos, Box::new(TypedColumn::<T>(Vec::new())));
+        self.push_archetype(types, columns)
+    }
+
+    fn archetype_with_removed(&mut self, from: usize, type_id: ComponentTypeId) -> usize {
+        let src = &self.archetypes[from];
+        let pos = src.column_index(type_id).expect("component present");
+        let mut types = src.component_types.clone();
+        types.remove(pos);
+        if let Some(&id) = self.archetype_map.get(&types) {
+            return id as usize;
+        }
+        let mut columns: Vec<Box<dyn Column>> = src.columns.iter().map(|c| c.new_empty()).collect();
+        columns.remove(pos);
+        self.push_archetype(types, columns)
+    }
+
+    fn push_archetype(
+        &mut self,
+        component_types: Vec<ComponentTypeId>,
+        columns: Vec<Box<dyn Column>>,
+    ) -> usize {
+        let index = self.archetypes.len();
+        let id = ArchetypeId::try_from(index).expect("archetype limit exceeded");
+        self.archetype_map.insert(component_types.clone(), id);
+        self.archetypes.push(Archetype {
+            id,
+            component_types,
+            entities: Vec::new(),
+            columns,
+        });
+        index
+    }
+}
+
+/// Mutable references to two distinct elements of a slice.
+fn two_mut<T>(slice: &mut [T], a: usize, b: usize) -> (&mut T, &mut T) {
+    assert_ne!(a, b);
+    if a < b {
+        let (lo, hi) = slice.split_at_mut(b);
+        (&mut lo[a], &mut hi[0])
+    } else {
+        let (lo, hi) = slice.split_at_mut(a);
+        (&mut hi[0], &mut lo[b])
     }
 }
 
@@ -301,11 +291,15 @@ mod tests {
         dy: f32,
     }
 
+    #[derive(Clone, Debug, PartialEq)]
+    struct Name(String);
+
     #[test]
     fn test_spawn_entity() {
         let mut world = World::new();
         let id = world.spawn(());
         assert!(id > 0, "Entity ID should be non-zero");
+        assert!(world.is_alive(id));
     }
 
     #[test]
@@ -321,22 +315,20 @@ mod tests {
         let mut world = World::new();
         let id = world.spawn(());
         world.despawn(id);
-        let meta = world.entity_metadata.iter().find(|m| m.id == id);
-        assert!(meta.is_some(), "Metadata should still exist after despawn");
-        if let Some(m) = meta {
-            assert!(
-                m.archetype.is_none(),
-                "Archetype should be None after despawn"
-            );
-            assert_eq!(m.generation, 1, "Generation should increment on despawn");
-        }
+        let meta = world.entity_metadata().iter().find(|m| m.id == id).unwrap();
+        assert!(meta.archetype.is_none());
+        assert_eq!(meta.generation, 1);
+        assert!(!world.is_alive(id));
+        // Despawning twice is a no-op.
+        world.despawn(id);
+        assert_eq!(world.entity_metadata()[0].generation, 1);
     }
 
     #[test]
     fn test_world_default() {
         let world = World::default();
-        assert!(world.archetypes.is_empty());
-        assert!(world.entity_metadata.is_empty());
+        assert!(world.archetypes().is_empty());
+        assert!(world.entity_metadata().is_empty());
     }
 
     #[test]
@@ -367,15 +359,11 @@ mod tests {
         world.add_component(a, Pos { x: 0.0, y: 0.0 });
         world.add_component(b, Pos { x: 1.0, y: 1.0 });
         world.add_component(c, Vel { dx: 0.0, dy: 0.0 });
+        world.add_component(b, Vel { dx: 0.0, dy: 0.0 });
 
-        let mut found = Vec::new();
-        for (id, _) in world.query::<Pos>() {
-            found.push(id);
-        }
+        let mut found: Vec<_> = world.query::<Pos>().map(|(id, _)| id).collect();
         found.sort();
-        let mut expected = vec![a, b];
-        expected.sort();
-        assert_eq!(found, expected);
+        assert_eq!(found, vec![a, b]);
     }
 
     #[test]
@@ -387,5 +375,98 @@ mod tests {
         world.remove_component::<Pos>(id);
         assert_eq!(world.get::<Pos>(id), None);
         assert_eq!(world.get::<Vel>(id), Some(&Vel { dx: 3.0, dy: 4.0 }));
+    }
+
+    // Regression: adding a component the entity already had pushed a second
+    // value, desynchronising the column from the entity list.
+    #[test]
+    fn test_add_existing_component_replaces_value() {
+        let mut world = World::new();
+        let a = world.spawn(());
+        let b = world.spawn(());
+        world.add_component(a, Pos { x: 1.0, y: 1.0 });
+        world.add_component(b, Pos { x: 2.0, y: 2.0 });
+        world.add_component(a, Pos { x: 9.0, y: 9.0 });
+        assert_eq!(world.get::<Pos>(a), Some(&Pos { x: 9.0, y: 9.0 }));
+        assert_eq!(world.get::<Pos>(b), Some(&Pos { x: 2.0, y: 2.0 }));
+        assert_eq!(world.query::<Pos>().count(), 2);
+    }
+
+    // Regression: removing the last component used to orphan the entity so
+    // it could never receive components again.
+    #[test]
+    fn test_entity_usable_after_removing_last_component() {
+        let mut world = World::new();
+        let id = world.spawn(());
+        world.add_component(id, Pos { x: 1.0, y: 1.0 });
+        world.remove_component::<Pos>(id);
+        assert!(world.is_alive(id));
+        world.add_component(id, Vel { dx: 1.0, dy: 2.0 });
+        assert_eq!(world.get::<Vel>(id), Some(&Vel { dx: 1.0, dy: 2.0 }));
+    }
+
+    #[test]
+    fn test_swap_remove_keeps_other_entities_addressable() {
+        let mut world = World::new();
+        let ids: Vec<_> = (0..5).map(|_| world.spawn(())).collect();
+        for (i, &id) in ids.iter().enumerate() {
+            world.add_component(
+                id,
+                Pos {
+                    x: i as f32,
+                    y: 0.0,
+                },
+            );
+        }
+        world.despawn(ids[1]);
+        world.remove_component::<Pos>(ids[0]);
+        for (i, &id) in ids.iter().enumerate().skip(2) {
+            assert_eq!(
+                world.get::<Pos>(id),
+                Some(&Pos {
+                    x: i as f32,
+                    y: 0.0
+                })
+            );
+        }
+        assert_eq!(world.get::<Pos>(ids[1]), None);
+        assert_eq!(world.get::<Pos>(ids[0]), None);
+    }
+
+    #[test]
+    fn test_heap_owning_components() {
+        let mut world = World::new();
+        let id = world.spawn(());
+        world.add_component(id, Name("alpha".into()));
+        world.add_component(id, Pos { x: 0.0, y: 0.0 }); // forces a move
+        world.get_mut::<Name>(id).unwrap().0.push_str("-beta");
+        assert_eq!(world.get::<Name>(id), Some(&Name("alpha-beta".into())));
+        world.despawn(id);
+    }
+
+    #[test]
+    fn test_operations_on_unknown_entity_are_noops() {
+        let mut world = World::new();
+        world.add_component(42, Pos { x: 0.0, y: 0.0 });
+        world.remove_component::<Pos>(42);
+        world.despawn(42);
+        world.despawn(0);
+        assert_eq!(world.get::<Pos>(42), None);
+        assert!(world.entity_metadata().is_empty());
+    }
+
+    #[test]
+    fn test_alignment_sensitive_component() {
+        // u64/f64 need 8-byte alignment; the old byte storage was UB here.
+        #[derive(Clone, Debug, PartialEq)]
+        struct Wide(u64, f64);
+        let mut world = World::new();
+        let ids: Vec<_> = (0..16).map(|_| world.spawn(())).collect();
+        for &id in &ids {
+            world.add_component(id, Wide(id, id as f64 * 0.5));
+        }
+        for &id in &ids {
+            assert_eq!(world.get::<Wide>(id), Some(&Wide(id, id as f64 * 0.5)));
+        }
     }
 }

@@ -2,11 +2,10 @@ use ecs_core::WorldSnapshot;
 use ecs_core::world::World;
 
 use crate::error::NetError;
-use crate::input_buffer::{FrameInputs, InputBuffer};
+use crate::input_buffer::FrameInputs;
 use crate::peer::PeerId;
 use crate::registry::RollbackRegistry;
 use crate::schedule::{FrameMeta, RollbackSchedule};
-use crate::state_history::StateHistory;
 use crate::{NetStats, SessionConfig};
 
 pub const FIXED_DT: f32 = 1.0 / 60.0;
@@ -87,6 +86,8 @@ impl SessionBuilder {
         self
     }
 
+    /// Stored in the session config. `GameSession` itself never rolls back,
+    /// so this has no effect on it.
     pub fn with_rollback_window(mut self, window: u32) -> Self {
         self.rollback_window = window;
         self
@@ -137,13 +138,20 @@ impl Default for SessionBuilder {
     }
 }
 
+/// A local, non-networked session: single-player and sync-test runs.
+///
+/// `GameSession` does not do rollback. Every input it receives is treated as
+/// final, so there is never anything to roll back. Online play with input
+/// prediction and rollback goes through
+/// [`GgrsGameSession`](crate::ggrs_session::GgrsGameSession), which wraps GGRS.
+///
+/// With [`DesyncDetection::On`] it runs a sync test every `interval` frames:
+/// the frame is re-simulated from a snapshot and the two results are compared,
+/// which catches non-deterministic systems before they cause desyncs online.
 pub struct GameSession {
     config: SessionConfig,
     world: World,
     current_frame: u64,
-    input_buffer: InputBuffer,
-    state_history: StateHistory<WorldSnapshot>,
-    rollback_count: u32,
     players: Vec<PlayerType>,
     desync_detection: DesyncDetection,
     schedule: RollbackSchedule,
@@ -166,14 +174,10 @@ impl GameSession {
         schedule: RollbackSchedule,
         registry: RollbackRegistry,
     ) -> Self {
-        let window = config.rollback_window;
         Self {
-            input_buffer: InputBuffer::new(window),
-            state_history: StateHistory::new(window),
             config,
             world: World::new(),
             current_frame: 0,
-            rollback_count: 0,
             players: Vec::new(),
             desync_detection,
             schedule,
@@ -201,10 +205,6 @@ impl GameSession {
         self.current_frame
     }
 
-    pub fn rollback_count(&self) -> u32 {
-        self.rollback_count
-    }
-
     pub fn players(&self) -> &[PlayerType] {
         &self.players
     }
@@ -224,100 +224,99 @@ impl GameSession {
         Ok(handle)
     }
 
-    /// Advance one frame by running the configured rollback schedule.
+    /// Advance one frame by running the configured schedule.
     pub fn advance_frame(&mut self, inputs: &FrameInputs) -> FrameResult {
-        self.advance_frame_internal(inputs, false)
+        // Only sync-test frames need a pre-frame snapshot.
+        let pre_frame = self
+            .is_sync_test_frame()
+            .then(|| self.world.save_snapshot());
+
+        let meta = FrameMeta {
+            frame: self.current_frame,
+            is_rollback: false,
+        };
+        self.schedule.run(&mut self.world, inputs, &meta);
+
+        let mut events = Vec::new();
+        let desync_detected = match pre_frame {
+            Some(snapshot) => self.sync_test(snapshot, inputs, &mut events),
+            None => false,
+        };
+        self.finish_frame(desync_detected, events)
     }
 
     /// Advance one frame using a one-shot closure. This is kept for backward
     /// compatibility with existing examples and tests.
+    ///
+    /// Because the closure can only run once, frames advanced this way are
+    /// never re-simulated, so desync detection is skipped for them.
     pub fn advance_frame_with_closure<F>(&mut self, inputs: &FrameInputs, update: F) -> FrameResult
     where
         F: FnOnce(&mut World, &FrameInputs) -> u64,
     {
-        let snapshot = self
-            .world
-            .save_snapshot_with_checksum(self.current_frame, &self.registry.world_checksum_fn());
-        let pre_checksum = snapshot.checksum;
-
-        self.state_history
-            .push(self.current_frame, snapshot, pre_checksum);
-        self.input_buffer.push(FrameInputs {
-            frame: self.current_frame,
-            local: inputs.local.clone(),
-            remote: inputs.remote.clone(),
-        });
-
-        let checksum = update(&mut self.world, inputs);
-
-        if let Some(entry) = self.state_history.latest_mut() {
-            entry.checksum = checksum;
-        }
-
-        self.detect_desync(&mut Vec::new())
+        update(&mut self.world, inputs);
+        self.finish_frame(false, Vec::new())
     }
 
-    fn advance_frame_internal(&mut self, inputs: &FrameInputs, is_rollback: bool) -> FrameResult {
-        let snapshot = self
-            .world
-            .save_snapshot_with_checksum(self.current_frame, &self.registry.world_checksum_fn());
-        let pre_checksum = snapshot.checksum;
+    fn world_checksum(&self) -> u64 {
+        self.world.checksum(&self.registry.world_checksum_fn())
+    }
 
-        self.state_history
-            .push(self.current_frame, snapshot, pre_checksum);
-        self.input_buffer.push(FrameInputs {
-            frame: self.current_frame,
-            local: inputs.local.clone(),
-            remote: inputs.remote.clone(),
-        });
+    fn is_sync_test_frame(&self) -> bool {
+        match self.desync_detection {
+            DesyncDetection::On { interval } => {
+                interval > 0
+                    && self.current_frame > 0
+                    && self.current_frame.is_multiple_of(interval as u64)
+            }
+            DesyncDetection::Off => false,
+        }
+    }
 
+    /// Verify the schedule is deterministic: record the post-frame checksum,
+    /// restore the pre-frame snapshot, re-run the schedule with the same
+    /// inputs (with `is_rollback = true`) and compare. This mirrors GGRS's
+    /// `SyncTestSession` with a check distance of 1.
+    ///
+    /// In the emitted event, `local_checksum` is the first simulation and
+    /// `remote_checksum` is the re-simulation.
+    fn sync_test(
+        &mut self,
+        pre_frame: WorldSnapshot,
+        inputs: &FrameInputs,
+        events: &mut Vec<GgrsEvent>,
+    ) -> bool {
+        let first_pass = self.world_checksum();
+
+        self.world.restore_snapshot_owned(pre_frame);
         let meta = FrameMeta {
             frame: self.current_frame,
-            is_rollback,
+            is_rollback: true,
         };
-        let checksum = self.schedule.run(&mut self.world, inputs, &meta);
+        self.schedule.run(&mut self.world, inputs, &meta);
+        let second_pass = self.world_checksum();
 
-        if let Some(entry) = self.state_history.latest_mut() {
-            entry.checksum = checksum;
+        if first_pass == second_pass {
+            return false;
         }
-
-        let mut events = Vec::new();
-        self.detect_desync(&mut events)
+        events.push(GgrsEvent::DesyncDetected {
+            frame: self.current_frame,
+            local_checksum: first_pass,
+            remote_checksum: second_pass,
+        });
+        true
     }
 
-    fn detect_desync(&mut self, events: &mut Vec<GgrsEvent>) -> FrameResult {
-        let mut desync_detected = false;
-
-        if let DesyncDetection::On { interval } = &self.desync_detection
-            && self.current_frame > 0
-            && self.current_frame.is_multiple_of(*interval as u64)
-        {
-            let world_checksum = self
-                .world
-                .save_snapshot_with_checksum(self.current_frame, &self.registry.world_checksum_fn())
-                .checksum;
-            if let Some(entry) = self.state_history.latest()
-                && entry.checksum != world_checksum
-            {
-                desync_detected = true;
-                events.push(GgrsEvent::DesyncDetected {
-                    frame: self.current_frame,
-                    local_checksum: world_checksum,
-                    remote_checksum: entry.checksum,
-                });
-            }
-        }
-
+    fn finish_frame(&mut self, desync_detected: bool, events: Vec<GgrsEvent>) -> FrameResult {
         let result = FrameResult {
             frame: self.current_frame,
-            rollback_count: self.rollback_count,
+            // A local session never rolls back, and every input is final as
+            // soon as it is given, so each frame is confirmed immediately.
+            rollback_count: 0,
             desync_detected,
-            confirmed_frame: self
-                .current_frame
-                .saturating_sub(self.config.rollback_window as u64),
-            events: events.clone(),
+            confirmed_frame: self.current_frame,
+            events,
         };
-
         self.current_frame += 1;
         result
     }
@@ -327,43 +326,11 @@ impl GameSession {
             .save_snapshot_with_checksum(self.current_frame, &self.registry.world_checksum_fn())
     }
 
-    pub fn restore_state(&mut self, frame: u64) -> bool {
-        if let Some(entry) = self.state_history.get(frame) {
-            self.world.restore_snapshot(&entry.state);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn rollback_to(&mut self, target_frame: u64) {
-        let Some(entry) = self.state_history.get(target_frame) else {
-            return;
-        };
-        self.world.restore_snapshot(&entry.state);
-        self.rollback_count += 1;
-        // Re-simulate from the restored frame up to (but not including) the
-        // current frame. Each step uses the inputs stored in the input buffer.
-        for frame in target_frame..self.current_frame {
-            if let Some(inputs) = self.input_buffer.get(frame) {
-                let meta = FrameMeta {
-                    frame,
-                    is_rollback: true,
-                };
-                self.schedule.run(&mut self.world, inputs, &meta);
-            }
-        }
-    }
-
     pub fn stats(&self) -> NetStats {
         NetStats {
             rtt_ms: 0.0,
             jitter_ms: 0.0,
-            rollback_percentage: if self.current_frame > 0 {
-                self.rollback_count as f64 / self.current_frame as f64 * 100.0
-            } else {
-                0.0
-            },
+            rollback_percentage: 0.0,
             packets_lost: 0,
         }
     }
@@ -465,33 +432,8 @@ mod tests {
     fn test_save_state_returns_world_snapshot() {
         let session = GameSession::new(SessionConfig::default());
         let snapshot = session.save_state();
-        assert_eq!(snapshot.next_id, 1);
-    }
-
-    #[test]
-    fn test_restore_state_from_earlier_frame() {
-        let mut session = GameSession::new(SessionConfig::default());
-        session.advance_frame_with_closure(&dummy_frame_inputs(0), |world, _: &FrameInputs| {
-            world.spawn(());
-            0
-        });
-        assert!(session.restore_state(0));
-        assert_eq!(session.world().entity_metadata.len(), 0);
-    }
-
-    #[test]
-    fn test_restore_state_nonexistent_frame() {
-        let mut session = GameSession::new(SessionConfig::default());
-        assert!(!session.restore_state(999));
-    }
-
-    #[test]
-    fn test_advance_frame_stores_state_history() {
-        let mut session = GameSession::new(SessionConfig::default());
-        session.advance_frame_with_closure(&dummy_frame_inputs(0), noop_update);
-        session.advance_frame_with_closure(&dummy_frame_inputs(1), noop_update);
-        assert!(session.restore_state(0));
-        assert!(session.restore_state(1));
+        assert!(snapshot.entity_metadata().is_empty());
+        assert_eq!(snapshot.frame, session.current_frame());
     }
 
     #[test]
@@ -657,47 +599,13 @@ mod tests {
     }
 
     #[test]
-    fn test_rollback_to_restores_and_re_simulates() {
-        use crate::schedule::{FrameMeta, RollbackSchedule, SystemLabel};
-
-        let mut schedule = RollbackSchedule::new();
-        schedule.add_system(
-            SystemLabel::new("move"),
-            Box::new(
-                |world: &mut World, _inputs: &FrameInputs, _meta: &FrameMeta| {
-                    let ids: Vec<_> = world.query::<TestPos>().map(|(id, _)| id).collect();
-                    for id in ids {
-                        if let Some(pos) = world.get_mut::<TestPos>(id) {
-                            pos.x += 1.0;
-                        }
-                    }
-                    0
-                },
-            ),
-        );
-
-        let mut session = SessionBuilder::new()
-            .with_rollback_window(8)
-            .with_schedule(schedule)
-            .start_synctest_session();
-
-        let id = session.world_mut().spawn(());
-        session.world_mut().add_component(id, TestPos { x: 0.0 });
-
-        for _ in 0..5 {
-            session.advance_frame(&dummy_frame_inputs(0));
+    fn test_local_session_confirms_every_frame() {
+        let mut session = GameSession::new(SessionConfig::default());
+        for i in 0..5 {
+            let r = session.advance_frame(&dummy_frame_inputs(i));
+            assert_eq!(r.confirmed_frame, i);
+            assert_eq!(r.rollback_count, 0);
         }
-        assert_eq!(
-            session.world().get::<TestPos>(id),
-            Some(&TestPos { x: 5.0 })
-        );
-
-        session.rollback_to(2);
-        assert_eq!(
-            session.world().get::<TestPos>(id),
-            Some(&TestPos { x: 5.0 }),
-            "rollback_to should re-simulate to the current frame"
-        );
     }
 
     #[test]
@@ -723,23 +631,110 @@ mod tests {
         );
 
         let mut session = SessionBuilder::new()
-            .with_rollback_window(4)
             .with_schedule(schedule)
+            .with_desync_detection(DesyncDetection::On { interval: 2 })
             .start_synctest_session();
 
-        for _ in 0..3 {
-            session.advance_frame(&dummy_frame_inputs(0));
-        }
-        session.rollback_to(1);
+        session.advance_frame(&dummy_frame_inputs(0));
+        session.advance_frame(&dummy_frame_inputs(1));
+        assert!(
+            !*saw_rollback.borrow(),
+            "normal frames must not set is_rollback"
+        );
+        session.advance_frame(&dummy_frame_inputs(2)); // sync-test frame
 
         assert!(
             *saw_rollback.borrow(),
-            "rollback re-simulation should set is_rollback"
+            "sync-test re-simulation should set is_rollback"
         );
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     struct TestPos {
         x: f32,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Counter(u64);
+    impl ecs_core::StableHash for Counter {
+        fn stable_hash(&self, h: &mut ecs_core::StableHasher) {
+            h.write_u64(self.0);
+        }
+    }
+
+    fn counter_session(system: crate::schedule::SystemFn) -> (GameSession, ecs_core::EntityId) {
+        let mut schedule = RollbackSchedule::new();
+        schedule.add_system(crate::schedule::SystemLabel::new("counter"), system);
+        let mut registry = RollbackRegistry::new();
+        registry.register_with_copy::<Counter>();
+        registry.register_default_checksum::<Counter>();
+        let mut session = SessionBuilder::new()
+            .with_schedule(schedule)
+            .with_registry(registry)
+            .with_desync_detection(DesyncDetection::On { interval: 60 })
+            .start_synctest_session();
+        let e = session.world_mut().spawn(());
+        // The test systems address the counter entity by this id.
+        assert_eq!(e, 1);
+        session.world_mut().add_component(e, Counter(0));
+        (session, e)
+    }
+
+    #[test]
+    fn test_deterministic_schedule_never_reports_desync() {
+        // Regression: desync detection used to compare the schedule's
+        // returned value against the world checksum, which fired on every
+        // check frame even for an empty, no-op simulation.
+        let (mut session, e) = counter_session(Box::new(|world, _inputs, _meta| {
+            if let Some(c) = world.get_mut::<Counter>(1) {
+                c.0 += 1;
+            }
+            12345 // arbitrary return value must not affect detection
+        }));
+        for i in 0..181 {
+            let r = session.advance_frame(&dummy_frame_inputs(i));
+            assert!(!r.desync_detected, "false desync at frame {i}");
+            assert!(r.events.is_empty());
+        }
+        // Re-simulation must not double-apply the frame.
+        assert_eq!(session.world().get::<Counter>(e).unwrap().0, 181);
+    }
+
+    #[test]
+    fn test_empty_session_never_reports_desync() {
+        let mut session = SessionBuilder::new().start_synctest_session();
+        for i in 0..181 {
+            assert!(
+                !session
+                    .advance_frame(&dummy_frame_inputs(i))
+                    .desync_detected
+            );
+        }
+    }
+
+    #[test]
+    fn test_non_deterministic_schedule_reports_desync() {
+        // The system keeps hidden state outside the world, so the
+        // re-simulation produces a different result.
+        let mut hidden = 0u64;
+        let (mut session, _) = counter_session(Box::new(move |world, _inputs, _meta| {
+            hidden += 1;
+            if let Some(c) = world.get_mut::<Counter>(1) {
+                c.0 = hidden;
+            }
+            0
+        }));
+        let mut desync_frames = Vec::new();
+        for i in 0..121 {
+            let r = session.advance_frame(&dummy_frame_inputs(i));
+            if r.desync_detected {
+                assert!(matches!(
+                    r.events.as_slice(),
+                    [GgrsEvent::DesyncDetected { frame, .. }] if *frame == i
+                ));
+                desync_frames.push(i);
+            }
+        }
+        assert_eq!(desync_frames, vec![60, 120]);
     }
 }

@@ -50,6 +50,9 @@ pub struct GltfSkeletalData {
     pub animations: Vec<Option<GltfBoneAnimation>>,
     pub duration: f32,
     pub bone_parents: Vec<Option<usize>>,
+    /// Each joint's rest transform relative to its parent node (the glTF
+    /// node's local TRS), in the same (topologically sorted) order.
+    pub bone_rest_locals: Vec<cgmath::Matrix4<f32>>,
 }
 
 #[derive(Debug, Clone)]
@@ -73,19 +76,25 @@ pub fn load_gltf_scene(path: &str) -> Result<GltfScene, RenderError> {
         .map_err(|e| RenderError::ResourceNotFound(format!("Cannot read {path}: {e}")))?;
     let base_dir = std::path::Path::new(path).parent();
     if bytes.starts_with(b"glTF") {
-        let g = gltf::Gltf::from_slice(&bytes)
-            .map_err(|e| RenderError::ResourceNotFound(format!("Failed to parse GLB {path}: {e}")))?;
+        let g = gltf::Gltf::from_slice(&bytes).map_err(|e| {
+            RenderError::ResourceNotFound(format!("Failed to parse GLB {path}: {e}"))
+        })?;
         let blob = g.blob.as_deref().unwrap_or(&[]);
         extract_scene(&g, blob, base_dir)
     } else {
-        let g = gltf::Gltf::from_reader(std::io::Cursor::new(&bytes))
-            .map_err(|e| RenderError::ResourceNotFound(format!("Failed to parse GLTF {path}: {e}")))?;
+        let g = gltf::Gltf::from_reader(std::io::Cursor::new(&bytes)).map_err(|e| {
+            RenderError::ResourceNotFound(format!("Failed to parse GLTF {path}: {e}"))
+        })?;
         let blob = g.blob.as_deref().unwrap_or(&[]);
         extract_scene(&g, blob, base_dir)
     }
 }
 
-fn extract_scene(gltf: &gltf::Gltf, blob: &[u8], base_dir: Option<&std::path::Path>) -> Result<GltfScene, RenderError> {
+fn extract_scene(
+    gltf: &gltf::Gltf,
+    blob: &[u8],
+    base_dir: Option<&std::path::Path>,
+) -> Result<GltfScene, RenderError> {
     let mut meshes: Vec<GltfMesh> = Vec::new();
     let mut skeletal_data: Option<GltfSkeletalData> = None;
 
@@ -134,7 +143,13 @@ fn extract_scene(gltf: &gltf::Gltf, blob: &[u8], base_dir: Option<&std::path::Pa
                     if has_bones {
                         let j = joints[i];
                         let w = weights.get(i).copied().unwrap_or([0.0, 0.0, 0.0, 0.0]);
-                        Vertex::with_bones(pos, normal, tex, [j[0] as u32, j[1] as u32, j[2] as u32, j[3] as u32], w)
+                        Vertex::with_bones(
+                            pos,
+                            normal,
+                            tex,
+                            [j[0] as u32, j[1] as u32, j[2] as u32, j[3] as u32],
+                            w,
+                        )
                     } else {
                         Vertex::new(pos, normal, tex)
                     }
@@ -150,7 +165,8 @@ fn extract_scene(gltf: &gltf::Gltf, blob: &[u8], base_dir: Option<&std::path::Pa
         }
     }
 
-    for skin in gltf.skins() {
+    // GltfScene carries a single skeleton, so only the first skin is used.
+    if let Some(skin) = gltf.skins().next() {
         let reader = skin.reader(|_buffer| Some(blob));
         let ibms: Vec<cgmath::Matrix4<f32>> = reader
             .read_inverse_bind_matrices()
@@ -169,6 +185,10 @@ fn extract_scene(gltf: &gltf::Gltf, blob: &[u8], base_dir: Option<&std::path::Pa
         if !ibms.is_empty() {
             // Build node → bone index mapping from skin joints.
             let joints: Vec<usize> = skin.joints().map(|j| j.index()).collect();
+            let rest_locals: Vec<cgmath::Matrix4<f32>> = skin
+                .joints()
+                .map(|j| cgmath::Matrix4::from(j.transform().matrix()))
+                .collect();
             let node_to_bone: std::collections::HashMap<usize, usize> = joints
                 .iter()
                 .enumerate()
@@ -177,7 +197,8 @@ fn extract_scene(gltf: &gltf::Gltf, blob: &[u8], base_dir: Option<&std::path::Pa
 
             // Build bone parent hierarchy from GLB nodes.
             // node_id -> parent_node_id
-            let mut node_parent: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+            let mut node_parent: std::collections::HashMap<usize, usize> =
+                std::collections::HashMap::new();
             for node in gltf.nodes() {
                 let parent = node.index();
                 for child in node.children() {
@@ -188,10 +209,10 @@ fn extract_scene(gltf: &gltf::Gltf, blob: &[u8], base_dir: Option<&std::path::Pa
             let bone_count = ibms.len();
             let mut bone_parents: Vec<Option<usize>> = vec![None; bone_count];
             for (bi, ni) in joints.iter().enumerate() {
-                if let Some(par_ni) = node_parent.get(ni) {
-                    if let Some(par_bi) = node_to_bone.get(par_ni) {
-                        bone_parents[bi] = Some(*par_bi);
-                    }
+                if let Some(par_ni) = node_parent.get(ni)
+                    && let Some(par_bi) = node_to_bone.get(par_ni)
+                {
+                    bone_parents[bi] = Some(*par_bi);
                 }
             }
 
@@ -208,14 +229,17 @@ fn extract_scene(gltf: &gltf::Gltf, blob: &[u8], base_dir: Option<&std::path::Pa
                     let Some(&bone_idx) = node_to_bone.get(&node_idx) else {
                         continue;
                     };
-                    if bone_idx >= bone_count { continue; }
+                    if bone_idx >= bone_count {
+                        continue;
+                    }
 
                     let input = sampler.input();
                     let output = sampler.output();
 
                     // Determine property type from accessor dimensions.
                     // VEC4 = rotation (quaternion), VEC3 = translation/scale.
-                    let is_rotation = matches!(output.dimensions(), gltf::accessor::Dimensions::Vec4);
+                    let is_rotation =
+                        matches!(output.dimensions(), gltf::accessor::Dimensions::Vec4);
 
                     // Read time keyframes from input accessor.
                     let times: Vec<f32> = read_accessor_f32(&input, blob);
@@ -247,21 +271,31 @@ fn extract_scene(gltf: &gltf::Gltf, blob: &[u8], base_dir: Option<&std::path::Pa
                     let rk = if !a.rotation_values.is_empty() {
                         let v = a.rotation_values[0];
                         format!("[{:.4},{:.4},{:.4},{:.4}]", v[0], v[1], v[2], v[3])
-                    } else { "none".into() };
+                    } else {
+                        "none".into()
+                    };
                     let pk = if !a.position_values.is_empty() {
                         let v = a.position_values[0];
                         format!("[{:.3},{:.3},{:.3}]", v[0], v[1], v[2])
-                    } else { "none".into() };
+                    } else {
+                        "none".into()
+                    };
                     tracing::info!(
                         "ANIM-DIAG bone[{}]: rot_frames={} pos_frames={} first_rot={} first_pos={}",
-                        i, rt, pt, rk, pk,
+                        i,
+                        rt,
+                        pt,
+                        rk,
+                        pk,
                     );
                     break;
                 }
             }
             tracing::info!(
                 "ANIM-DIAG summary: {} bones total, {} bones animated, duration={:.3}s",
-                bone_count, some_count, max_time,
+                bone_count,
+                some_count,
+                max_time,
             );
 
             // Topologically sort bones so every parent has a lower
@@ -276,6 +310,7 @@ fn extract_scene(gltf: &gltf::Gltf, blob: &[u8], base_dir: Option<&std::path::Pa
             // into a long tube.
             let perm = topological_sort_bones(&bone_parents, bone_count);
             let ibms = apply_permutation_matrix4(&ibms, &perm);
+            let rest_locals = apply_permutation_matrix4(&rest_locals, &perm);
             let animations = apply_permutation_anim(&animations, &perm);
             let bone_parents = reindex_parents(&bone_parents, &perm);
 
@@ -284,13 +319,14 @@ fn extract_scene(gltf: &gltf::Gltf, blob: &[u8], base_dir: Option<&std::path::Pa
             // index. If this ever fails, the hierarchy is broken
             // and skinning will be wrong.
             for (i, par) in bone_parents.iter().enumerate() {
-                if let Some(p) = par {
-                    if *p >= i {
-                        tracing::warn!(
-                            "TOPO-INVARIANT VIOLATED: bone[{}].parent={} (parent must be < child)",
-                            i, p
-                        );
-                    }
+                if let Some(p) = par
+                    && *p >= i
+                {
+                    tracing::warn!(
+                        "TOPO-INVARIANT VIOLATED: bone[{}].parent={} (parent must be < child)",
+                        i,
+                        p
+                    );
                 }
             }
             tracing::info!(
@@ -324,12 +360,15 @@ fn extract_scene(gltf: &gltf::Gltf, blob: &[u8], base_dir: Option<&std::path::Pa
                 animations,
                 duration: max_time,
                 bone_parents,
+                bone_rest_locals: rest_locals,
             });
         }
-        break;
     }
 
-    Ok(GltfScene { meshes, skeletal_data })
+    Ok(GltfScene {
+        meshes,
+        skeletal_data,
+    })
 }
 
 fn load_texture_from_source<'a>(
@@ -346,15 +385,18 @@ fn load_texture_from_source<'a>(
         gltf::image::Source::Uri { uri, mime_type } => {
             let path = base_dir?.join(uri);
             let data = std::fs::read(&path).ok()?;
-            (data, mime_type.or_else(|| {
-                if path.extension().map_or(false, |e| e == "png") {
-                    Some("image/png")
-                } else if path.extension().map_or(false, |e| e == "jpg" || e == "jpeg") {
-                    Some("image/jpeg")
-                } else {
-                    None
-                }
-            })?)
+            (
+                data,
+                mime_type.or_else(|| {
+                    if path.extension().is_some_and(|e| e == "png") {
+                        Some("image/png")
+                    } else if path.extension().is_some_and(|e| e == "jpg" || e == "jpeg") {
+                        Some("image/jpeg")
+                    } else {
+                        None
+                    }
+                })?,
+            )
         }
     };
     let format = match mime_type {
@@ -372,11 +414,15 @@ fn load_texture_from_source<'a>(
     })
 }
 
-fn extract_material(mat: gltf::Material<'_>, blob: &[u8], base_dir: Option<&std::path::Path>) -> GltfMaterial {
+fn extract_material(
+    mat: gltf::Material<'_>,
+    blob: &[u8],
+    base_dir: Option<&std::path::Path>,
+) -> GltfMaterial {
     let pbr = mat.pbr_metallic_roughness();
-    let base_color_texture = pbr
-        .base_color_texture()
-        .and_then(|info| load_texture_from_source(info.texture().source().source(), blob, base_dir));
+    let base_color_texture = pbr.base_color_texture().and_then(|info| {
+        load_texture_from_source(info.texture().source().source(), blob, base_dir)
+    });
     GltfMaterial {
         base_color: pbr.base_color_factor(),
         metallic: pbr.metallic_factor(),
@@ -411,9 +457,9 @@ fn read_accessor_f32(accessor: &gltf::Accessor<'_>, blob: &[u8]) -> Vec<f32> {
         Some(v) => v,
         None => return Vec::new(),
     };
-    let offset = view.offset() as usize + accessor.offset() as usize;
+    let offset = view.offset() + accessor.offset();
     let stride = view.stride().unwrap_or(size_of::<f32>()) as usize;
-    let count = accessor.count() as usize;
+    let count = accessor.count();
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let start = offset + i * stride;
@@ -430,9 +476,9 @@ fn read_accessor_vec3(accessor: &gltf::Accessor<'_>, blob: &[u8]) -> Vec<[f32; 3
         Some(v) => v,
         None => return Vec::new(),
     };
-    let offset = view.offset() as usize + accessor.offset() as usize;
+    let offset = view.offset() + accessor.offset();
     let stride = view.stride().unwrap_or(size_of::<f32>() * 3) as usize;
-    let count = accessor.count() as usize;
+    let count = accessor.count();
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let start = offset + i * stride;
@@ -453,9 +499,9 @@ fn read_accessor_vec4(accessor: &gltf::Accessor<'_>, blob: &[u8]) -> Vec<[f32; 4
         Some(v) => v,
         None => return Vec::new(),
     };
-    let offset = view.offset() as usize + accessor.offset() as usize;
+    let offset = view.offset() + accessor.offset();
     let stride = view.stride().unwrap_or(size_of::<f32>() * 4) as usize;
-    let count = accessor.count() as usize;
+    let count = accessor.count();
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let start = offset + i * stride;
@@ -473,22 +519,19 @@ fn read_accessor_vec4(accessor: &gltf::Accessor<'_>, blob: &[u8]) -> Vec<[f32; 4
 }
 
 /// Topologically sort bones so every parent has a lower index than
-/// its children. Returns `perm` such that `new_bone[i] = old_bone[perm[i]`
-/// - i.e. `perm[new_idx] = old_idx`. Cycles in the parent graph are
+/// its children. Returns `perm` such that `new_bone[i] = old_bone[perm[i]]`,
+/// i.e. `perm[new_idx] = old_idx`. Cycles in the parent graph are
 /// broken by appending the unresolvable bones at the end (they will
 /// fall through to the `unwrap_or(Matrix4::identity())` path in the
 /// downstream code, which is no worse than the pre-fix behavior).
-fn topological_sort_bones(
-    bone_parents: &[Option<usize>],
-    bone_count: usize,
-) -> Vec<usize> {
+fn topological_sort_bones(bone_parents: &[Option<usize>], bone_count: usize) -> Vec<usize> {
     // Build child lists for each parent.
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); bone_count];
     for (i, par) in bone_parents.iter().enumerate() {
-        if let Some(p) = par {
-            if *p < bone_count {
-                children[*p].push(i);
-            }
+        if let Some(p) = par
+            && *p < bone_count
+        {
+            children[*p].push(i);
         }
     }
     // Kahn's algorithm starting from roots (parent = None).
@@ -524,7 +567,9 @@ fn topological_sort_bones(
             // multi-root, or weird parent graphs).
             let mut added_any = false;
             for i in 0..bone_count {
-                if in_perm[i] { continue; }
+                if in_perm[i] {
+                    continue;
+                }
                 if let Some(p) = bone_parents[i] {
                     if in_perm.get(p).copied().unwrap_or(false) {
                         in_perm[i] = true;
@@ -537,16 +582,14 @@ fn topological_sort_bones(
                     added_any = true;
                 }
             }
-            if !added_any { break; }
+            if !added_any {
+                break;
+            }
         }
     }
     // Append any bones we couldn't reach (cycle remnants). They keep
     // their original relative order.
-    for i in 0..bone_count {
-        if !in_perm[i] {
-            perm.push(i);
-        }
-    }
+    perm.extend((0..bone_count).filter(|&i| !in_perm[i]));
     perm
 }
 
@@ -569,20 +612,14 @@ fn apply_permutation_anim(
 
 /// Reindex `bone_parents` using `perm`: the parent of `new_bone[i]`
 /// is the new index of `old_bone[perm[i]]`'s old parent.
-fn reindex_parents(
-    old_parents: &[Option<usize>],
-    perm: &[usize],
-) -> Vec<Option<usize>> {
+fn reindex_parents(old_parents: &[Option<usize>], perm: &[usize]) -> Vec<Option<usize>> {
     // Build old_idx -> new_idx map.
     let mut old_to_new = vec![0usize; old_parents.len()];
     for (new_idx, &old_idx) in perm.iter().enumerate() {
         old_to_new[old_idx] = new_idx;
     }
     perm.iter()
-        .enumerate()
-        .map(|(_new_idx, &old_idx)| {
-            old_parents[old_idx].map(|p| old_to_new[p])
-        })
+        .map(|&old_idx| old_parents[old_idx].map(|p| old_to_new[p]))
         .collect()
 }
 

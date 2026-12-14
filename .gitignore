@@ -7,3 +7,6 @@ release/
 .idea/
 *.log
 .env*
+
+# Third-party 3D models (licensed separately; not redistributed)
+/3d-models/

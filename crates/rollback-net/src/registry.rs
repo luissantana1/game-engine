@@ -1,17 +1,22 @@
+use std::any::Any;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::hash::Hasher;
 
 use ecs_core::Component;
 use ecs_core::ComponentTypeId;
+use ecs_core::StableHash;
 use ecs_core::type_to_component_id;
 
-pub type ChecksumFn = fn(&[u8]) -> u64;
+/// Typed checksum for one component type.
+pub type ChecksumFn<T> = fn(&T) -> u64;
+
+/// Type-erased checksum stored in the registry.
+pub type ErasedChecksumFn = Box<dyn Fn(&dyn Any) -> Option<u64> + Send + Sync>;
 
 pub struct RollbackRegistry {
     pub clone_components: HashSet<ComponentTypeId>,
     pub copy_components: HashSet<ComponentTypeId>,
-    pub checksums: HashMap<ComponentTypeId, ChecksumFn>,
+    pub checksums: HashMap<ComponentTypeId, ErasedChecksumFn>,
 }
 
 impl RollbackRegistry {
@@ -23,7 +28,7 @@ impl RollbackRegistry {
         }
     }
 
-    pub fn register_with_clone<T: Component + Clone>(&mut self) {
+    pub fn register_with_clone<T: Component>(&mut self) {
         let id = type_to_component_id::<T>();
         self.clone_components.insert(id);
     }
@@ -33,44 +38,47 @@ impl RollbackRegistry {
         self.copy_components.insert(id);
     }
 
-    pub fn register_checksum<T: Component>(&mut self, checksum_fn: ChecksumFn) {
+    /// Include `T` in the world checksum using `checksum_fn`. Replaces any
+    /// checksum previously registered for `T`.
+    pub fn register_checksum<T: Component>(&mut self, checksum_fn: ChecksumFn<T>) {
         let id = type_to_component_id::<T>();
-        self.checksums.insert(id, checksum_fn);
+        self.checksums.insert(
+            id,
+            Box::new(move |value: &dyn Any| value.downcast_ref::<T>().map(checksum_fn)),
+        );
     }
 
     pub fn is_registered(&self, type_id: ComponentTypeId) -> bool {
         self.clone_components.contains(&type_id) || self.copy_components.contains(&type_id)
     }
 
-    pub fn checksum_of(&self, type_id: ComponentTypeId, data: &[u8]) -> Option<u64> {
-        self.checksums.get(&type_id).map(|f| f(data))
+    pub fn has_checksum(&self, type_id: ComponentTypeId) -> bool {
+        self.checksums.contains_key(&type_id)
+    }
+
+    /// Checksum of one component value, or `None` if its type has no
+    /// registered checksum (or `value` is not of that type).
+    pub fn checksum_of(&self, type_id: ComponentTypeId, value: &dyn Any) -> Option<u64> {
+        self.checksums.get(&type_id).and_then(|f| f(value))
     }
 
     pub fn component_count(&self) -> usize {
         self.clone_components.len() + self.copy_components.len()
     }
 
-    /// Register a deterministic byte-level checksum for `T` if no custom
-    /// checksum has already been provided.
-    pub fn register_default_checksum<T: Component>(&mut self) {
+    /// Include `T` in the world checksum via its [`StableHash`] impl, unless a
+    /// custom checksum was already registered.
+    pub fn register_default_checksum<T: Component + StableHash>(&mut self) {
         let id = type_to_component_id::<T>();
         if !self.checksums.contains_key(&id) {
-            self.register_checksum::<T>(default_component_checksum);
+            self.register_checksum::<T>(StableHash::stable_hash_u64);
         }
     }
 
     /// Produce a closure usable with `World::save_snapshot_with_checksum`.
-    pub fn world_checksum_fn(&self) -> impl Fn(ComponentTypeId, &[u8]) -> Option<u64> + '_ {
-        move |type_id, data| self.checksum_of(type_id, data)
+    pub fn world_checksum_fn(&self) -> impl Fn(ComponentTypeId, &dyn Any) -> Option<u64> + '_ {
+        move |type_id, value| self.checksum_of(type_id, value)
     }
-}
-
-fn default_component_checksum(data: &[u8]) -> u64 {
-    #[allow(deprecated)]
-    let mut hasher =
-        std::hash::SipHasher::new_with_keys(0x_1234_5678_9abc_def0, 0x_0fed_cba9_8765_4321);
-    std::hash::Hasher::write(&mut hasher, data);
-    hasher.finish()
 }
 
 impl Default for RollbackRegistry {
@@ -108,6 +116,7 @@ mod tests {
     struct TestComponentB {
         value: f32,
     }
+    ecs_core::impl_stable_hash!(TestComponentB { value });
 
     struct UnregisteredComponent {
         _data: u8,
@@ -150,37 +159,60 @@ mod tests {
     fn test_register_checksum() {
         let mut registry = RollbackRegistry::new();
         let id = type_to_component_id::<TestComponentA>();
-        registry.register_checksum::<TestComponentA>(|data| {
-            if data.len() >= 4 {
-                u32::from_ne_bytes(data[..4].try_into().unwrap()) as u64
-            } else {
-                0
-            }
-        });
-        assert!(registry.checksums.contains_key(&id));
+        registry.register_checksum::<TestComponentA>(|c| c.value as u64);
+        assert!(registry.has_checksum(id));
     }
 
     #[test]
     fn test_checksum_of_registered_type() {
         let mut registry = RollbackRegistry::new();
         let id = type_to_component_id::<TestComponentA>();
-        registry.register_checksum::<TestComponentA>(|data| {
-            if data.len() >= 4 {
-                u32::from_ne_bytes(data[..4].try_into().unwrap()) as u64
-            } else {
-                0
-            }
-        });
-        let data = 42u32.to_ne_bytes();
-        let checksum = registry.checksum_of(id, &data);
-        assert_eq!(checksum, Some(42));
+        registry.register_checksum::<TestComponentA>(|c| c.value as u64);
+        let value = TestComponentA { value: 42 };
+        assert_eq!(registry.checksum_of(id, &value), Some(42));
+    }
+
+    #[test]
+    fn test_checksum_of_wrong_type_is_none() {
+        let mut registry = RollbackRegistry::new();
+        let id = type_to_component_id::<TestComponentA>();
+        registry.register_checksum::<TestComponentA>(|c| c.value as u64);
+        assert_eq!(registry.checksum_of(id, &7u32), None);
     }
 
     #[test]
     fn test_checksum_of_unregistered_type() {
         let registry = RollbackRegistry::new();
         let id = type_to_component_id::<TestComponentA>();
-        assert!(registry.checksum_of(id, &[0; 4]).is_none());
+        assert!(
+            registry
+                .checksum_of(id, &TestComponentA { value: 0 })
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_default_checksum_uses_stable_hash() {
+        let mut registry = RollbackRegistry::new();
+        registry.register_default_checksum::<TestComponentB>();
+        let id = type_to_component_id::<TestComponentB>();
+        let a = registry.checksum_of(id, &TestComponentB { value: 1.0 });
+        let b = registry.checksum_of(id, &TestComponentB { value: 2.0 });
+        assert!(a.is_some());
+        assert_ne!(a, b);
+        assert_eq!(a, Some(TestComponentB { value: 1.0 }.stable_hash_u64()));
+    }
+
+    #[test]
+    fn test_default_checksum_does_not_override_custom() {
+        let mut registry = RollbackRegistry::new();
+        registry.register_checksum::<TestComponentB>(|_| 5);
+        registry.register_default_checksum::<TestComponentB>();
+        let id = type_to_component_id::<TestComponentB>();
+        assert_eq!(
+            registry.checksum_of(id, &TestComponentB { value: 1.0 }),
+            Some(5)
+        );
     }
 
     #[test]

@@ -9,6 +9,8 @@
 
 ### Current State Assessment
 
+> Historical (written before Phase 0). Current status is in [tasks.md](tasks.md); see its 2026-12-13 reconciliation log.
+
 | Crate | Status | Details |
 |-------|--------|---------|
 | `ecs-core` | ✓ mostly done | World (spawn/despawn), Archetype, Snapshot save/restore stubs, EntityId |

@@ -71,11 +71,7 @@ fn wrap_time(time: f32, duration: f32) -> f32 {
         time
     } else {
         let m = time.rem_euclid(duration);
-        if m.is_nan() {
-            0.0
-        } else {
-            m
-        }
+        if m.is_nan() { 0.0 } else { m }
     }
 }
 

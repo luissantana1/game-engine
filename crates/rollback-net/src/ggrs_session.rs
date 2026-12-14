@@ -233,7 +233,7 @@ impl GgrsGameSession {
                 }
                 GgrsRequest::LoadGameState { cell, frame: _ } => {
                     if let Some(snapshot) = cell.load() {
-                        self.world.restore_snapshot(&snapshot);
+                        self.world.restore_snapshot_owned(snapshot);
                         self.rollback_count += 1;
                         is_rollback = true;
                     }

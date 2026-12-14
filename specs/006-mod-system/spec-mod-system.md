@@ -3,7 +3,12 @@
 **Date**: 2026-06-24
 **Plan**: [plan-mod-system.md](plan-mod-system.md)
 **Contract**: [contracts/mod-loader-interface.md](contracts/mod-loader-interface.md)
-**Status**: Draft (not implemented)
+**Status**: Partially implemented (reconciled 2026-12-13 against
+`plan-mod-system.md`). Done: A.1 sorted scan, A.2 `enabled` + `ModFilter`,
+A.3 dependency resolution (`deps.rs`), A.4 semver / `min_engine_version`,
+B.5 `conflicts`, C.3 `publish = false`. Not done:
+A.5 overlay dedup logging, B.4 despawn by mod, B.1 multi-root `discover_mods`, B.2 per-asset
+`entities` specs, C.2 `NameMismatchMode`, C.4 `config.rs` (mod_config).
 
 ## Overview
 

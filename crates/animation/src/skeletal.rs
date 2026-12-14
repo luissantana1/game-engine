@@ -37,6 +37,13 @@ pub struct SkeletalMesh {
     pub inverse_bind_poses: Vec<Matrix4<f32>>,
     pub bone_parents: Vec<Option<usize>>,
     pub bone_bind_locals: Vec<Matrix4<f32>>,
+    /// Each bone's rest transform relative to its parent, as authored in the
+    /// source file (glTF node TRS). Used for channels an animation does not
+    /// drive. Optional: when empty (or shorter than `bone_count`),
+    /// `bone_bind_locals` is used instead. They usually agree, but the bind
+    /// local of a bone whose parent was bound at a different scale (e.g.
+    /// Mixamo `Hips` under a 0.01-scaled `_rootJoint`) carries that scale.
+    pub bone_rest_locals: Vec<Matrix4<f32>>,
 }
 
 impl SkeletalMesh {
@@ -48,6 +55,7 @@ impl SkeletalMesh {
             inverse_bind_poses: Vec::new(),
             bone_parents: Vec::new(),
             bone_bind_locals: Vec::new(),
+            bone_rest_locals: Vec::new(),
         }
     }
 
@@ -73,7 +81,11 @@ impl SkeletalMesh {
         // bind_local = parent_IBM * inv(IBM). For root: bind_local = inv(IBM).
         let bind_local = match parent {
             Some(pi) => {
-                let parent_ibm = self.inverse_bind_poses.get(pi).copied().unwrap_or(Matrix4::identity());
+                let parent_ibm = self
+                    .inverse_bind_poses
+                    .get(pi)
+                    .copied()
+                    .unwrap_or(Matrix4::identity());
                 let inv = inverse_bind_pose.invert().unwrap_or_else(|| {
                     tracing::warn!(
                         "IBM for bone (parent={}) is non-invertible, falling back to identity",
@@ -130,16 +142,29 @@ impl SkeletalMesh {
             // For animated bones: use the animation evaluator.
             // For un-animated bones: use the pre-computed bind-local
             // (the bone's rest pose relative to its parent).
+            // Channels the animation does not drive (e.g. translation on
+            // finger and shoulder bones that only animate rotation) keep
+            // their rest value instead of collapsing to identity.
+            let bind_local = self
+                .bone_bind_locals
+                .get(i)
+                .copied()
+                .unwrap_or(Matrix4::identity());
             let local = if anim.is_empty() {
-                self.bone_bind_locals.get(i).copied().unwrap_or(Matrix4::identity())
+                bind_local
             } else {
-                anim.evaluate(*t)
+                let rest = self.bone_rest_locals.get(i).unwrap_or(&bind_local);
+                anim.evaluate_with_rest(*t, &crate::RestPose::from_matrix(rest))
             };
 
             // Hierarchical world transform: compose parent * local.
             let world = match self.bone_parents.get(i).and_then(|p| *p) {
                 Some(parent_idx) => {
-                    world_transforms.get(parent_idx).and_then(|w| *w).unwrap_or(Matrix4::identity()) * local
+                    world_transforms
+                        .get(parent_idx)
+                        .and_then(|w| *w)
+                        .unwrap_or(Matrix4::identity())
+                        * local
                 }
                 None => local,
             };
@@ -162,6 +187,30 @@ impl Default for SkeletalMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Regression: Mixamo `Hips` sits under a `_rootJoint` bound at scale
+    // 0.01, so its bind-local matrix carries that scale. Hips animates
+    // translation and rotation but not scale; taking scale from the bind
+    // local shrank the whole body 100x. The authored rest pose must win.
+    #[test]
+    fn missing_channels_prefer_authored_rest_pose() {
+        use crate::Animation;
+        use cgmath::{Quaternion, Vector3};
+
+        let mut mesh = SkeletalMesh::new();
+        let _ = mesh.add_bone_with_parent(Matrix4::identity(), None);
+        mesh.bone_bind_locals[0] = Matrix4::from_scale(0.01);
+        mesh.bone_rest_locals = vec![Matrix4::identity()];
+
+        let mut anim = Animation::default();
+        anim.add_rotation_key(0.0, Quaternion::new(1.0, 0.0, 0.0, 0.0));
+        anim.add_position_key(0.0, Vector3::new(0.0, 1.0, 0.0));
+
+        let out = mesh.evaluate_bone_transforms(&[&anim], &[0.0]).unwrap();
+        // Unit scale from the authored rest pose, not 0.01.
+        let x_axis = out[0].x.truncate();
+        assert!((cgmath::InnerSpace::magnitude(x_axis) - 1.0).abs() < 1e-5);
+    }
 
     #[test]
     fn test_skeletal_mesh_default_is_empty() {

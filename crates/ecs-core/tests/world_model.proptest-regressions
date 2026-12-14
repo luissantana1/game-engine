@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7ff7a34bd95a256eaccb64d20c44d9b0d7340432152a904b431bf4230eec055e # shrinks to ops = [Spawn, Spawn, Spawn, AddPos(8548003854900337572, 0), AddPos(6157944331621879100, 0)]

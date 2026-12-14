@@ -8,7 +8,7 @@ description: "Task list for Rollback Netcode Engine feature implementation"
 
 **Input**: Design documents from `specs/001-rollback-netcode-engine/`
 
-**Last updated**: 2026-06-17 — Checkboxes reflect current codebase state. See [master roadmap](../000-master-roadmap/tasks.md) for consolidated view across all specs.
+**Last updated**: 2026-12-13 — Checkboxes reconciled against the code (previous: 2026-06-17). See [master roadmap](../000-master-roadmap/tasks.md) for consolidated view across all specs.
 
 **Prerequisites**: plan.md (required), spec.md (required for user stories), research.md, data-model.md, contracts/
 
@@ -65,16 +65,22 @@ description: "Task list for Rollback Netcode Engine feature implementation"
 
 > **NOTE: Write these tests FIRST, ensure they FAIL before implementation**
 
-- [ ] T011 [P] [US1] Contract test for `Renderer::create_renderer` and `render_frame` in `tests/contract/test_rendering.rs`
-- [ ] T012 [P] [US1] Integration test for rendering a lit cube mesh in `tests/integration/test_render_scene.rs`
+- [x] T011 [P] [US1] Contract test for `Renderer::create_renderer` and `render_frame` in `tests/contract/test_rendering.rs`
+  (2026-12-13: exists as `crates/rend3/tests/rendering_contract.rs`)
+- [x] T012 [P] [US1] Integration test for rendering a lit cube mesh in `tests/integration/test_render_scene.rs`
+  (2026-12-13: exists as `test_render_lit_cube` in `crates/rend3/tests/rendering_integration.rs`; `#[ignore]` because it needs a Vulkan display)
 
 ### Implementation for User Story 1
 
 - [x] T013 [P] [US1] Create `Renderer` struct and `RenderConfig` initialization in `crates/rend3/src/lib.rs`
-- [~] T014 [P] [US1] Implement `Mesh` creation and GPU buffer upload in `crates/rend3/src/mesh.rs` — MeshHandle/MeshData defined, generate_cube_mesh() exists, but NO dynamic GPU upload (renderer uses hardcoded CUBE_VERTICES). See 000 T-101.
-- [~] T015 [P] [US1] Implement `Camera` params and `Light` types in `crates/rend3/src/camera.rs` and `crates/rend3/src/light.rs` — Structs defined, but CameraParams lacks view_matrix()/projection_matrix(). See 000 T-104.
-- [~] T016 [US1] Implement `Scene` struct and `render_frame` with draw call dispatch in `crates/rend3/src/renderer.rs` — Scene/Renderable defined but render_frame ignores them (takes raw matrix slices). See 000 T-103.
-- [~] T017 [US1] Implement GLTF 2.0 mesh loading in `crates/rend3/src/gltf_loader.rs` — Stub only (returns ResourceNotFound). See 000 T-107.
+- [x] T014 [P] [US1] Implement `Mesh` creation and GPU buffer upload in `crates/rend3/src/mesh.rs`
+  (2026-12-13: done via master T-101/T-102 (dynamic `upload_mesh`))
+- [x] T015 [P] [US1] Implement `Camera` params and `Light` types in `crates/rend3/src/camera.rs` and `crates/rend3/src/light.rs`
+  (2026-12-13: done via master T-104/T-303)
+- [x] T016 [US1] Implement `Scene` struct and `render_frame` with draw call dispatch in `crates/rend3/src/renderer.rs`
+  (2026-12-13: done via master T-103/T-106)
+- [x] T017 [US1] Implement GLTF 2.0 mesh loading in `crates/rend3/src/gltf_loader.rs`
+  (2026-12-13: done via master T-107; skeleton + animation loading too)
 - [x] T018 [US1] Add `rend3-example` binary showing a rotating lit cube in `crates/rend3/examples/rend3-example.rs`
 
 **Checkpoint**: At this point, User Story 1 should be fully functional and testable independently
@@ -90,8 +96,11 @@ description: "Task list for Rollback Netcode Engine feature implementation"
 ### Tests for User Story 2 (MANDATORY - per constitution testing standards) ⚠️
 
 - [ ] T019 [P] [US2] Contract test for `NetSession` creation and peer registration in `tests/contract/test_netcode.rs`
+  (2026-12-13: no contract test file; session creation and `SessionFull` are covered only by unit tests in `crates/rollback-net/src/simulation.rs`)
 - [ ] T020 [P] [US2] Integration test for two-peer state sync with rollback in `tests/integration/test_rollback_sync.rs`
-- [ ] T021 [P] [US2] Property-based test for state serialization round-trip in `tests/proptest/test_state_serialization.rs`
+  (2026-12-13: not started. No two-peer test of the GGRS P2P path exists)
+- [x] T021 [P] [US2] Property-based test for state serialization round-trip in `tests/proptest/test_state_serialization.rs`
+  (2026-12-13: `crates/ecs-core/tests/world_model.rs` (proptest: random world operations including snapshot/restore against a model))
 
 ### Implementation for User Story 2
 
@@ -99,7 +108,10 @@ description: "Task list for Rollback Netcode Engine feature implementation"
 - [x] T023 [P] [US2] Implement `Peer` and `PeerInfo` types with connection state in `crates/rollback-net/src/peer.rs`
 - [x] T024 [P] [US2] Implement frame input buffer with delay queue in `crates/rollback-net/src/input_buffer.rs`
 - [x] T025 [US2] Implement state history ring buffer with save/load in `crates/rollback-net/src/state_history.rs` (depends on T007)
-- [~] T026 [US2] Implement `advance_frame` with rollback correction logic in `crates/rollback-net/src/simulation.rs` — Placeholder: increments counter, pushes dummy state. No real deterministic sim. See 000 T-202.
+  (2026-12-13: superseded. `state_history.rs` removed with the hand-written rollback; GGRS keeps the saved states.)
+- [x] T026 [US2] Implement `advance_frame` with rollback correction logic in `crates/rollback-net/src/simulation.rs`
+  (2026-12-13: superseded. Rollback correction is provided by GGRS (`ggrs_session.rs`); `GameSession` is a local/sync-test session)
+  - **2026-12-13 decision:** the hand-written rollback in `GameSession` (`rollback_to`, `restore_state`, `InputBuffer`, `state_history.rs` from T024/T025) was removed. It replayed its own predicted inputs and could not apply corrected ones. Rollback is provided only by GGRS (`ggrs_session.rs`). `GameSession` is now a local/sync-test session: its sync test re-simulates every `interval`-th frame and compares checksums.
 - [x] T027 [US2] Add `rollback-test` binary for two-terminal testing in `crates/rollback-net/examples/rollback-test.rs`
 
 **Checkpoint**: At this point, User Stories 1 AND 2 should both work independently
@@ -114,8 +126,10 @@ description: "Task list for Rollback Netcode Engine feature implementation"
 
 ### Tests for User Story 3 (MANDATORY - per constitution testing standards) ⚠️
 
-- [ ] T028 [P] [US3] Contract test for `ModManifest` JSON parsing in `tests/contract/test_mod_loader.rs`
-- [ ] T029 [P] [US3] Integration test for asset overlay resolution with priority in `tests/integration/test_asset_overlay.rs`
+- [x] T028 [P] [US3] Contract test for `ModManifest` JSON parsing in `tests/contract/test_mod_loader.rs`
+  (2026-12-13: exists as `crates/mod-loader/tests/mod_manifest_contract.rs`)
+- [x] T029 [P] [US3] Integration test for asset overlay resolution with priority in `tests/integration/test_asset_overlay.rs`
+  (2026-12-13: exists as `crates/asset-pipe/tests/asset_overlay_integration.rs`)
 
 ### Implementation for User Story 3
 
@@ -123,7 +137,8 @@ description: "Task list for Rollback Netcode Engine feature implementation"
 - [x] T031 [P] [US3] Implement `AssetOverlay` with priority sorting in `crates/mod-loader/src/overlay.rs`
 - [x] T032 [P] [US3] Implement `resolve_asset` with fallback chain in `crates/mod-loader/src/resolver.rs`
 - [x] T033 [US3] Implement `AssetServer` with base path and mod overlay registration in `crates/asset-pipe/src/lib.rs` (depends on T030-T032)
-- [~] T034 [US3] Implement mesh and texture loading from file in `crates/asset-pipe/src/loader.rs` — Reads raw bytes only; no actual mesh parsing or GPU upload. See 000 T-002.
+- [x] T034 [US3] Implement mesh and texture loading from file in `crates/asset-pipe/src/loader.rs`
+  (2026-12-13: done via master T-002 (`AssetServer::load_mesh` parses glTF, `load_texture` decodes images))
 - [x] T035 [US3] Implement `reload_overlay` for hot-reload support in `crates/asset-pipe/src/reload.rs`
 
 **Checkpoint**: All user stories should now be independently functional
