@@ -193,7 +193,7 @@ impl App {
             camera_phi: 0.12,
             // The N64 farmer is about 1.1 m tall (with hat); at this distance
             // with a 45 degree FOV it fills about two thirds of the view.
-            camera_distance: 2.0,
+            camera_distance: 2.4,
             camera_target: [0.0, 0.55, 0.0],
         }
     }

@@ -1,0 +1,64 @@
+{
+ "palette": {
+  ".": null,
+  "g": [
+   225,
+   225,
+   220
+  ],
+  "s": [
+   245,
+   245,
+   242
+  ],
+  "w": [
+   250,
+   250,
+   245
+  ],
+  "k": [
+   30,
+   22,
+   18
+  ],
+  "m": [
+   110,
+   40,
+   35
+  ]
+ },
+ "rows": [
+  "................................",
+  "................................",
+  "................................",
+  "......gggggg........gggggg......",
+  ".....gggggggg......gggggggg.....",
+  "................................",
+  "........www..........www........",
+  ".......wwwww........wwwww.......",
+  ".......wwkkw........wkkww.......",
+  ".......wwkkw........wkkww.......",
+  ".......wwkkw........wkkww.......",
+  ".......wwwww........wwwww.......",
+  "........www..........www........",
+  "................................",
+  "................................",
+  ".gg..........................gg.",
+  ".gg..........................gg.",
+  ".ggg........................ggg.",
+  ".ggg........................ggg.",
+  ".gggg..ssssssssssssssssss..gggg.",
+  "..ggggssssssssssssssssssssgggg..",
+  "..gggssssssssssssssssssssssggg..",
+  "..ggggssssss........sssssgggg...",
+  "...gggggggggmmmmmmmmgggggggg....",
+  "...gggggggggggggggggggggggggg...",
+  "....gggggggggggggggggggggggg....",
+  "....gggggggggggggggggggggggg....",
+  ".....gggggggggggggggggggggg.....",
+  "......gggggggggggggggggggg......",
+  "........gggggggggggggggg........",
+  "...........gggggggggg...........",
+  "................................"
+ ]
+}

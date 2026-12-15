@@ -7,7 +7,7 @@ Status: engine foundations work (rendering, skinned animation, ECS with
 rollback snapshots, GGRS peer-to-peer). The fighting gameplay itself is
 specified but not built yet. See [Project status](#project-status).
 
-![The farmer character in the engine](documentation/3d/farmer/farmer_views.png)
+![The farmer and the fisherman in the engine](documentation/engine-screenshot.png)
 
 ## Quick start
 
@@ -17,9 +17,9 @@ cd game-engine
 cargo run -p engine-core
 ```
 
-A window titled **Game Engine** opens with the farmer character cycling
-through its animations (idle, walk, chop, jump). Run it from the repository
-root: assets are loaded from `assets/` by relative path.
+A window titled **Game Engine** opens with two characters, the farmer and
+the fisherman, cycling through their animations (idle, walk, chop, jump). Run
+it from the repository root: assets are loaded from `assets/` by relative path.
 
 The first build compiles all dependencies and takes a few minutes.
 
@@ -119,26 +119,116 @@ macOS. A few tests that need a real GPU are `#[ignore]`d; run them with
 | `crates/mod-loader` | Mod manifests, dependencies, enable/disable, asset overlay |
 | `crates/asset-pipe` | Asset server and path resolution |
 | `crates/server` | UDP relay server for `--connect` |
-| `assets/characters` | Game-ready character models (`farmer`, `guy`) |
-| `documentation/` | Game Design Document and design docs (`.docx`), and `3d/`: the N64 character pipeline |
+| `assets/characters` | Game-ready character models (`farmer`, `fisherman`, `guy`) |
+| `documentation/` | Game Design Document and design docs (`.docx`), and `3d/`: the N64 character generator |
 | `specs/` | Specs, plans and task lists. Start with `specs/000-master-roadmap/tasks.md` |
 | `3d-models/` | Local, git-ignored folder for third-party models (not in the repository) |
 
-## Characters and animation
+## Characters: the model generator
 
-Characters come from the **n64-character pipeline** in
-`documentation/3d/n64-character-skill/`: low-poly (300–800 triangles)
-humanoids on a shared 16-bone skeleton, coloured with vertex colours plus
-small pixel-art textures, with keyframed clips. Its `README.md` and `SKILL.md`
-explain how to make new characters and animations (Python 3 with `numpy` and
-`Pillow`; the modelling step uses the Sculta CLI via Node.js).
-`engine/ENGINE_INTEGRATION.md` describes the `.glb` contract the engine
-loads.
+Characters are made with the **n64-character pipeline** in
+[`documentation/3d/n64-character-skill/`](documentation/3d/n64-character-skill/).
+It turns a short written brief into an animated, game-ready `.glb`: low-poly
+(300–800 triangles), vertex-coloured, with one small pixel-art face texture
+and keyframed clips. Everything runs on the CPU from text files, so an AI
+agent (or a person) can make a character without a 3D editor.
 
-To show another character, add an entry to `DEMO_CHARACTERS` in
-`crates/engine-core/src/characters.rs`. Each glTF animation becomes a named
-clip; clips with root motion (such as `walk`) are skipped by the demo in
-favour of their in-place versions.
+The pipeline is written as a Claude Code skill: `SKILL.md` is the step-by-step
+guide an agent follows, and the folder's `README.md` lists every file. To make
+a character, ask an agent something like *"follow
+`documentation/3d/n64-character-skill/SKILL.md` to make a sailor with a cap
+and a blue coat"*.
+
+### How it works
+
+```
+brief.md ─► <name>.sculta ─► Sculta ─► <name>_parts.glb ─► assemble.py ─► <name>_rigged.glb
+                                                              ▲                │
+            face.json / cloth.json ─► make_texture.py ─► PNGs ┘                ▼
+                                       animations/*.json ─────────────► animate.py ─► <name>.glb
+                                                                               │
+                                     contact_sheet.py (previews), check_states.py, validate.js
+```
+
+1. **Brief** (`brief.md`): role, silhouette, a 5–8 colour palette, what goes
+   on the face texture, height. About ten lines.
+2. **Model** (`<name>.sculta`): one line per body part, written in
+   [Sculta](https://github.com/wrong-nebula/sculta), a text-based modelling
+   language. Each part is named after the bone that moves it (`head`,
+   `forearm_l`, …); extra pieces use `<bone>__<piece>` (`head__hat`,
+   `hand_r__rod`). Colours are baked into the vertices. Sculta exports the
+   parts and a 4-view preview image.
+3. **Textures** (`make_texture.py`): faces and cloth patterns are written as
+   text grids of pixels in JSON and turned into 32×32 PNGs. A face is a
+   *decal* projected onto the front of the head; a cloth pattern is a *tile*
+   that repeats over a part and multiplies its colour.
+4. **Assemble** (`assemble.py`): merges the parts into one mesh, builds the
+   shared 16-bone skeleton from the part pivots, skins every vertex to its
+   part's bone, adds UVs and embeds the textures. It reports the triangle
+   count and warns about anything off-budget.
+5. **Animate** (`animate.py`): applies clips from `animations/*.json`. A
+   clip is a few key poses (bone rotations in degrees) plus timing, easing,
+   and gameplay events such as `hit`, `footstep_l` or `land`. Every character
+   shares the skeleton, so **every clip works on every character**.
+6. **Verify**: `contact_sheet.py` renders preview grids (front/side views ×
+   frames) to check faces, colours, joints and poses; `check_states.py`
+   checks the character's animation state machine (`<name>.states.json`);
+   `validate.js` runs the Khronos glTF validator.
+7. **Use it in the engine**: copy `<name>.glb` (and `.states.json`) to
+   `assets/characters/<name>/` and add an entry to `DEMO_CHARACTERS` in
+   `crates/engine-core/src/characters.rs`. `engine/ENGINE_INTEGRATION.md`
+   describes the file contract the engine loads (materials, vertex colours,
+   clip extras, events).
+
+Worked examples, each with its brief, source files and preview sheets:
+`examples/explorer.*`, `examples/farmer/`, and `examples/fisherman/` (made from
+a one-line brief to test the whole pipeline).
+
+### Setup
+
+- **Python 3.9+** with `numpy` and `Pillow` (`pip install numpy pillow`).
+- **Node.js** for Sculta: `npx -y sculta-3d …` runs it without installing.
+  To work offline, build it from source
+  (`git clone https://github.com/wrong-nebula/sculta && cargo build --release`).
+- Optional: the glTF validator (`cd scripts && npm install gltf-validator`).
+
+### Example: the fisherman's commands
+
+Run from `documentation/3d/n64-character-skill/`, with the character's
+files in `examples/fisherman/` (`F=examples/fisherman`):
+
+```bash
+npx -y sculta-3d eval --scene --out $F/fisherman_parts.glb --render $F/fisherman_parts.png $F/fisherman.sculta
+python3 scripts/make_texture.py $F/face.json --out $F/face.png
+python3 scripts/make_texture.py $F/stripes.json --tile --out $F/stripes.png
+python3 scripts/assemble.py --in $F/fisherman_parts.glb --skeleton skeleton.json \
+    --decal face=$F/face.png --tile spine=$F/stripes.png:0.10 \
+    --tile upperarm_l=$F/stripes.png:0.10 --tile upperarm_r=$F/stripes.png:0.10 \
+    --out $F/fisherman_rigged.glb
+python3 scripts/animate.py --in $F/fisherman_rigged.glb --anim animations/idle.json \
+    --anim animations/walk.json --anim animations/chop.json --anim animations/jump.json \
+    --out $F/fisherman.glb
+python3 scripts/check_states.py $F/fisherman.states.json --glb $F/fisherman.glb
+python3 scripts/contact_sheet.py $F/fisherman.glb --anim walk_inplace --frames 6 --views front,side --out $F/walk.png
+```
+
+### Rules worth knowing
+
+- **Never hand-edit a `.glb`.** Fix the `.sculta`, texture JSON or clip
+  JSON and re-run the chain.
+- **Don't rename or reparent bones** in `skeleton.json`: every clip depends
+  on them.
+- **Check held items in the side view:** a prop's profile uses *negative*
+  values to point forward.
+- **Designs must be original.** Don't copy existing game characters.
+- `documentation/3d/farmer/` and `documentation/3d/guy/` are older working
+  copies; `n64-character-skill/` is the current pipeline.
+
+### In the engine
+
+Each glTF animation becomes a named clip. The demo starts every character on
+`idle` and cycles through its clips, skipping root-motion clips (such as
+`walk`) in favour of their in-place versions (`walk_inplace`).
 
 ## Project status
 
@@ -146,7 +236,7 @@ Read `specs/000-master-roadmap/tasks.md` for the full task list and the
 latest reconciliation log.
 
 - **Done:** renderer, glTF + skinned animation with named clips, N64
-  materials, ECS with rollback snapshots, GGRS P2P sessions, sync testing,
+  materials, character generator (tested end to end with the fisherman), ECS with rollback snapshots, GGRS P2P sessions, sync testing,
   mod loading basics, relay server scaffold.
 - **Next:** spec 007, core fighter gameplay
   (`specs/007-fighter-gameplay/`): deterministic movement, gravity and

@@ -1,0 +1,52 @@
+# N64-style fisherman. Sculta coords: Z up, metres, faces -Y, character's left = +X.
+SUN = (0.3, -0.6, 1.0)
+SKIN = (0.85, 0.64, 0.50)
+HAIR = (0.78, 0.78, 0.76)
+HAT = (0.42, 0.47, 0.26)
+HATDARK = (0.30, 0.34, 0.18)
+WHITE = (1.0, 1.0, 1.0)
+NAVY = (0.14, 0.18, 0.38)
+KHAKI = (0.55, 0.46, 0.30)
+RUBBER = (0.95, 0.76, 0.12)
+ROD = (0.40, 0.26, 0.15)
+STEEL = (0.72, 0.74, 0.78)
+
+# ---- legs: khaki trousers tucked into tall yellow rubber boots ----
+foot_l = box(0.10, 0.17, 0.065, at=(0.07, -0.03, 0.0325)) | bevel(all, 0.016) | flat() | vcolor(color=RUBBER, sun=SUN, ambient=0.5) | pivot((0.07, 0, 0.065))
+shin_l = box(0.085, 0.085, 0.16, at=(0.07, 0, 0.145)) | flat() | vcolor(color=KHAKI, sun=SUN, ambient=0.5) | pivot((0.07, 0, 0.225))
+shin_l__boot = box(0.10, 0.10, 0.12, at=(0.07, 0, 0.12)) | flat() | vcolor(color=RUBBER, sun=SUN, ambient=0.5) | pivot((0.07, 0, 0.225))
+thigh_l = box(0.095, 0.095, 0.16, at=(0.07, 0, 0.305)) | flat() | vcolor(color=KHAKI, sun=SUN, ambient=0.5) | pivot((0.07, 0, 0.385))
+foot_r = box(0.10, 0.17, 0.065, at=(-0.07, -0.03, 0.0325)) | bevel(all, 0.016) | flat() | vcolor(color=RUBBER, sun=SUN, ambient=0.5) | pivot((-0.07, 0, 0.065))
+shin_r = box(0.085, 0.085, 0.16, at=(-0.07, 0, 0.145)) | flat() | vcolor(color=KHAKI, sun=SUN, ambient=0.5) | pivot((-0.07, 0, 0.225))
+shin_r__boot = box(0.10, 0.10, 0.12, at=(-0.07, 0, 0.12)) | flat() | vcolor(color=RUBBER, sun=SUN, ambient=0.5) | pivot((-0.07, 0, 0.225))
+thigh_r = box(0.095, 0.095, 0.16, at=(-0.07, 0, 0.305)) | flat() | vcolor(color=KHAKI, sun=SUN, ambient=0.5) | pivot((-0.07, 0, 0.385))
+
+# ---- body ----
+hips = box(0.23, 0.145, 0.10, at=(0, 0, 0.40)) | flat() | vcolor(color=KHAKI, sun=SUN, ambient=0.5) | pivot((0, 0, 0.40))
+hips__belt = box(0.24, 0.155, 0.03, at=(0, 0, 0.435)) | flat() | vcolor(color=ROD, sun=SUN, ambient=0.5) | pivot((0, 0, 0.40))
+spine = box(0.27, 0.165, 0.23, at=(0, 0, 0.555)) | bevel(vertical, 0.03) | flat() | vcolor(color=WHITE, sun=SUN, ambient=0.5) | pivot((0, 0, 0.44))
+spine__collar = box(0.15, 0.10, 0.03, at=(0, -0.005, 0.67)) | bevel(vertical, 0.02) | flat() | vcolor(color=NAVY, sun=SUN, ambient=0.5) | pivot((0, 0, 0.44))
+
+# ---- arms: striped upper arm + navy cuff, bare forearm ----
+upperarm_l = box(0.075, 0.075, 0.13, at=(0.17, 0, 0.585)) | flat() | vcolor(color=WHITE, sun=SUN, ambient=0.5) | pivot((0.17, 0, 0.645))
+upperarm_l__cuff = box(0.088, 0.088, 0.035, at=(0.17, 0, 0.525)) | flat() | vcolor(color=NAVY, sun=SUN, ambient=0.5) | pivot((0.17, 0, 0.645))
+forearm_l = box(0.062, 0.062, 0.11, at=(0.17, 0, 0.46)) | flat() | vcolor(color=SKIN, sun=SUN, ambient=0.5) | pivot((0.17, 0, 0.515))
+hand_l = icosphere(0.05, subdiv=0, at=(0.17, 0, 0.37)) | smooth(80) | vcolor(color=SKIN, sun=SUN, ambient=0.5) | pivot((0.17, 0, 0.41))
+upperarm_r = box(0.075, 0.075, 0.13, at=(-0.17, 0, 0.585)) | flat() | vcolor(color=WHITE, sun=SUN, ambient=0.5) | pivot((-0.17, 0, 0.645))
+upperarm_r__cuff = box(0.088, 0.088, 0.035, at=(-0.17, 0, 0.525)) | flat() | vcolor(color=NAVY, sun=SUN, ambient=0.5) | pivot((-0.17, 0, 0.645))
+forearm_r = box(0.062, 0.062, 0.11, at=(-0.17, 0, 0.46)) | flat() | vcolor(color=SKIN, sun=SUN, ambient=0.5) | pivot((-0.17, 0, 0.515))
+hand_r = icosphere(0.05, subdiv=0, at=(-0.17, 0, 0.37)) | smooth(80) | vcolor(color=SKIN, sun=SUN, ambient=0.5) | pivot((-0.17, 0, 0.41))
+
+# ---- fishing rod in the right fist, pointing forward and up (profile = (down, forward)) ----
+hand_r__rod = extrude2d([(0.043, -0.005), (-0.357, -0.225), (-0.363, -0.215), (0.037, 0.005)], -0.006, 0.006) | rot(0, 90, 0) | move(-0.17, 0, 0.37) | flat() | vcolor(color=ROD, sun=SUN, ambient=0.5) | pivot((-0.17, 0, 0.41))
+hand_r__reel = box(0.03, 0.035, 0.035, at=(-0.17, -0.035, 0.35)) | flat() | vcolor(color=STEEL, sun=SUN, ambient=0.65) | pivot((-0.17, 0, 0.41))
+
+# ---- head with bucket hat ----
+head = sphere(0.17, segs=10, rings=8, at=(0, 0, 0.84)) | smooth(80) | vcolor(color=SKIN, sun=SUN, ambient=0.5) | pivot((0, 0, 0.67)) | decal_anchor("face", size=(0.24, 0.22, 0.1), at=(0, -0.17, 0.81), normal=(0, -1, 0), up=(0, 0, 1))
+head__nose = icosphere(0.036, subdiv=0, at=(0, -0.168, 0.815)) | smooth(80) | vcolor(color=SKIN, sun=SUN, ambient=0.5) | pivot((0, 0, 0.67))
+head__ear_l = box(0.03, 0.04, 0.06, at=(0.165, 0.01, 0.83)) | flat() | vcolor(color=SKIN, sun=SUN, ambient=0.5) | pivot((0, 0, 0.67))
+head__ear_r = box(0.03, 0.04, 0.06, at=(-0.165, 0.01, 0.83)) | flat() | vcolor(color=SKIN, sun=SUN, ambient=0.5) | pivot((0, 0, 0.67))
+head__hair = sphere(0.176, segs=10, rings=7, at=(0, 0.008, 0.845)) | cut(box(0.5, 0.5, 0.3), at=(0, -0.20, 0.75)) | cut(box(0.5, 0.5, 0.2), at=(0, 0.1, 0.66)) | smooth(60) | vcolor(color=HAIR, sun=SUN, ambient=0.5) | pivot((0, 0, 0.67))
+head__brim = cone(0.245, 0.17, 0.05, segs=12, at=(0, 0, 0.93)) | flat() | vcolor(color=HAT, sun=SUN, ambient=0.55) | pivot((0, 0, 0.67))
+head__crown = cone(0.172, 0.15, 0.11, segs=10, at=(0, 0, 0.995)) | flat() | vcolor(color=HAT, sun=SUN, ambient=0.55) | pivot((0, 0, 0.67))
+head__band = cyl(0.175, 0.025, segs=10, at=(0, 0, 0.955)) | flat() | vcolor(color=HATDARK, sun=SUN, ambient=0.5) | pivot((0, 0, 0.67))

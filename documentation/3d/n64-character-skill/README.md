@@ -41,6 +41,7 @@ Requirements on that machine:
 | `animations/*.json` | both | Shared animation clips with frame events (idle, walk, chop, jump); add new ones here |
 | `examples/explorer.*` | agent | Basic worked example (model source, face grid, finished .glb, previews) |
 | `examples/farmer/` | both | Example with straw hat, tiled plaid shirt, held machete; `farmer.glb` has idle/walk/chop/jump with events and `farmer.states.json` is its state machine |
+| `examples/fisherman/` | both | Example built from a one-line brief to test the pipeline end to end: bucket hat, tiled stripe shirt, boot tops, held rod. Reuses the shared clips and the farmer's state machine |
 
 ## Pipeline
 
@@ -65,7 +66,7 @@ Read `engine/ENGINE_INTEGRATION.md`. In short:
 
 ## Typical requests to the agent
 
-- "Make a fisherman with a bucket hat, striped shirt and fishing rod."
+- "Make a sailor with a cap, a blue coat and an anchor tattoo."
 - "Add a run clip (0.6 s loop) to the shared animations and apply it to all characters."
 - "Make a palette swap of the farmer with a blue plaid shirt."
 - "Add a wave animation with a `wave_peak` event and hook it into the farmer's state machine."

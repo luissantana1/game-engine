@@ -29,11 +29,18 @@ pub struct CharacterSpec {
 /// The characters shown by the demo scene. Other models in
 /// `assets/characters/` (e.g. `guy/guy.glb`) can be added here; each needs
 /// its own `position`.
-pub const DEMO_CHARACTERS: &[CharacterSpec] = &[CharacterSpec {
-    name: "farmer",
-    path: "assets/characters/farmer/farmer.glb",
-    position: [0.0, 0.0, 0.0],
-}];
+pub const DEMO_CHARACTERS: &[CharacterSpec] = &[
+    CharacterSpec {
+        name: "farmer",
+        path: "assets/characters/farmer/farmer.glb",
+        position: [-0.35, 0.0, 0.0],
+    },
+    CharacterSpec {
+        name: "fisherman",
+        path: "assets/characters/fisherman/fisherman.glb",
+        position: [0.35, 0.0, 0.0],
+    },
+];
 
 /// One drawable piece of a character (one glTF primitive / material).
 #[derive(Debug, Clone)]

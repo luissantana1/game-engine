@@ -30,7 +30,7 @@ Everything lives in this skill folder:
 | `scripts/check_states.py` | Validates a `<name>.states.json` state machine against its .glb |
 | `engine/` | Engine side: `ENGINE_INTEGRATION.md` (asset contract, events, states format), Rust runtime crate `n64_anim/`, Vulkan shaders |
 | `animations/` | Shared clips (`idle.json`, `walk.json`). Add new clips here. |
-| `examples/` | Worked characters: `explorer.*` (basic) and `farmer/` (straw hat, plaid tiled shirt, held machete) |
+| `examples/` | Worked characters: `explorer.*` (basic) and `farmer/` (straw hat, plaid tiled shirt, held machete), `fisherman/` (bucket hat, striped tiled shirt, rubber boots, held rod) |
 
 Start every new character by reading `examples/explorer.sculta`,
 `examples/face.json` and `examples/farmer/` (hats, tiled cloth, held props);
@@ -188,10 +188,13 @@ Solid-colored trim (collars, cuffs, pockets) stays as separate vertex-colored
 - Hair under a hat is a `head__hair` sphere cut open at the face.
 - A held item is a `hand_r__*` (or `hand_l__*`) piece with the hand's pivot, so
   it follows every animation. Flat blades and tools: write the side profile as
-  `extrude2d([(down, forward), ...], -t, t) | rot(0, 90, 0) | move(hand position)`.
-  After `rot(0, 90, 0)`, the profile's first coordinate points down and its
-  second points along -Y (forward). Rotate the profile points beforehand to tilt
-  the item. See `examples/farmer/farmer.sculta` (machete tilted 30 degrees down).
+  `extrude2d([(down, back), ...], -t, t) | rot(0, 90, 0) | move(hand position)`.
+  After `rot(0, 90, 0)`, the profile's first coordinate points down (negative =
+  up) and its second points along **+Y, backward**: use **negative** second
+  values to point the item forward. Rotate the profile points beforehand to tilt
+  the item. See `examples/farmer/farmer.sculta` (machete tilted 30 degrees down)
+  and `examples/fisherman/fisherman.sculta` (rod pointing forward and up).
+  Check the direction in the side view of the parts render (toes point forward).
 - Check held items in the walk/run contact sheets: they must not pass through the legs.
 
 ## Step 4: Assemble
