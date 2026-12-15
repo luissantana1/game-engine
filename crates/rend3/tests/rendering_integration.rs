@@ -22,6 +22,7 @@ fn test_render_lit_cube() {
         metallic: 0.0,
         roughness: 0.5,
         base_color_texture: None,
+        ..Default::default()
     });
 
     let camera = CameraParams::default();
@@ -52,6 +53,7 @@ fn test_forward_plus_light_culling() {
         metallic: 0.0,
         roughness: 0.5,
         base_color_texture: None,
+        ..Default::default()
     });
 
     // Fill the UBO with a mix of directional, point, and spot lights.

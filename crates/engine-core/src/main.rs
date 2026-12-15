@@ -16,7 +16,9 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use ecs_core::EntityId;
 use engine_core::args::CliArgs;
-use engine_core::components::{Camera, MeshRef, RenderQueue, Transform, register_game_components};
+#[cfg(feature = "animation")]
+use engine_core::characters;
+use engine_core::components::{Camera, RenderQueue, register_game_components};
 use engine_core::fps::FpsCounter;
 use engine_core::net::client::NetClient;
 #[cfg(feature = "animation")]
@@ -144,16 +146,10 @@ struct App {
     /// the stale frame to keep ImGui state consistent and avoid
     /// the `g.FrameCountEnded != g.FrameCount` assertion abort.
     gui_frame_active: bool,
+    /// Characters loaded onto the GPU in `resumed`, spawned into the world
+    /// when the session starts.
     #[cfg(feature = "animation")]
-    character_mesh_handle: Option<u64>,
-    #[cfg(feature = "animation")]
-    character_texture_handle: Option<u64>,
-    #[cfg(feature = "animation")]
-    character_skeletal: Option<rend3::gltf_loader::GltfSkeletalData>,
-    #[cfg(feature = "animation")]
-    diag_mesh_min: Option<[f32; 3]>,
-    #[cfg(feature = "animation")]
-    diag_mesh_max: Option<[f32; 3]>,
+    characters: Vec<characters::LoadedCharacter>,
 }
 
 impl App {
@@ -187,26 +183,18 @@ impl App {
             first_frame_time: None,
             gui_frame_active: false,
             #[cfg(feature = "animation")]
-            character_mesh_handle: None,
-            #[cfg(feature = "animation")]
-            character_texture_handle: None,
-            #[cfg(feature = "animation")]
-            character_skeletal: None,
-            #[cfg(feature = "animation")]
-            diag_mesh_min: None,
-            #[cfg(feature = "animation")]
-            diag_mesh_max: None,
+            characters: Vec::new(),
             last_gpu_time_ms: 0.0,
             last_gpu_time_supported: false,
             accumulator: 0.0,
             last_swapchain_size: None,
             camera_theta: 0.0,
             // Slightly above eye level, like a studio viewer.
-            camera_phi: 0.08,
-            // The character is about 2 units tall (Y ~ -0.1..1.9); at this
-            // distance with a 45 degree FOV it fills ~85% of the height.
-            camera_distance: 2.9,
-            camera_target: [0.0, 0.9, 0.0],
+            camera_phi: 0.12,
+            // The N64 farmer is about 1.1 m tall (with hat); at this distance
+            // with a 45 degree FOV it fills about two thirds of the view.
+            camera_distance: 2.0,
+            camera_target: [0.0, 0.55, 0.0],
         }
     }
 
@@ -355,86 +343,19 @@ impl ApplicationHandler for App {
         let config = RenderConfig::default();
         let mut renderer = Renderer::new(&window, config).expect("Failed to create renderer");
 
-        // The character model is optional: if it is missing, skip it and keep
-        // setting up the engine. (`return` here used to abort `resumed`, which
-        // dropped the window and left the engine running with nothing to draw.)
+        // Character models are optional: a missing or broken one is skipped
+        // with a warning and the engine keeps running.
         #[cfg(feature = "animation")]
-        'character: {
-            let model_path = std::path::Path::new("3d-models")
-                .join("toonanime_male_character_-_idle_fight_meshy")
-                .join("toonanime_male_character_-_idle_fight_meshy.glb");
-            let scene = match rend3::gltf_loader::load_gltf_scene(&model_path.to_string_lossy()) {
-                Ok(s) => s,
-                Err(e) => {
-                    tracing::warn!("failed to load character model: {e}");
-                    break 'character;
-                }
-            };
-            let Some(first_mesh) = scene.meshes.first() else {
-                tracing::warn!("character model has no meshes");
-                break 'character;
-            };
-            let instance_ptr = renderer
-                .instance()
-                .map(|i| i as *const _)
-                .ok_or(())
-                .unwrap();
-            match renderer.upload_mesh(&first_mesh.mesh, unsafe { &*instance_ptr }) {
-                Ok(handle) => {
-                    self.character_mesh_handle = Some(handle);
-                    // Compute mesh AABB for diagnostic visibility checks.
-                    let mut mesh_min = [f32::MAX; 3];
-                    let mut mesh_max = [f32::MIN; 3];
-                    for v in &first_mesh.mesh.vertices {
-                        for i in 0..3 {
-                            mesh_min[i] = mesh_min[i].min(v.position[i]);
-                            mesh_max[i] = mesh_max[i].max(v.position[i]);
-                        }
+        {
+            let mut next_bone = 0u32;
+            for spec in characters::DEMO_CHARACTERS {
+                match characters::load_character(&mut renderer, spec, next_bone) {
+                    Ok(c) => {
+                        next_bone += c.bone_count();
+                        self.characters.push(c);
                     }
-                    self.diag_mesh_min = Some(mesh_min);
-                    self.diag_mesh_max = Some(mesh_max);
-                    tracing::info!(
-                        "uploaded character mesh (handle={}, verts={}, indices={})",
-                        handle,
-                        first_mesh.mesh.vertices.len(),
-                        first_mesh.mesh.indices.len(),
-                    );
-                    tracing::info!(
-                        "mesh AABB: min={:?} max={:?} extent=[{:.2}, {:.2}, {:.2}]",
-                        mesh_min,
-                        mesh_max,
-                        mesh_max[0] - mesh_min[0],
-                        mesh_max[1] - mesh_min[1],
-                        mesh_max[2] - mesh_min[2],
-                    );
-                    // Upload texture if present.
-                    if let Some(tex) = &first_mesh.material.base_color_texture {
-                        let instance_ptr = renderer
-                            .instance()
-                            .map(|i| i as *const _)
-                            .ok_or(())
-                            .unwrap();
-                        match renderer.upload_texture(tex.width, tex.height, &tex.pixels, unsafe {
-                            &*instance_ptr
-                        }) {
-                            Ok(tex_handle) => {
-                                self.character_texture_handle = Some(tex_handle);
-                                tracing::info!(
-                                    "uploaded character texture (handle={})",
-                                    tex_handle
-                                );
-                            }
-                            Err(e) => tracing::warn!("failed to upload character texture: {e}"),
-                        }
-                    }
-                    self.character_skeletal = scene.skeletal_data;
-                    tracing::info!(
-                        "loaded character mesh (handle={}, bones={})",
-                        handle,
-                        self.character_skeletal.as_ref().map_or(0, |s| s.bone_count),
-                    );
+                    Err(e) => tracing::warn!("character '{}' not loaded: {e}", spec.name),
                 }
-                Err(e) => tracing::warn!("failed to upload character mesh: {e}"),
             }
         }
 
@@ -559,108 +480,8 @@ impl ApplicationHandler for App {
         );
 
         #[cfg(feature = "animation")]
-        if let (Some(handle), Some(skeletal)) =
-            (&self.character_mesh_handle, &self.character_skeletal)
-        {
-            let char_id = session.world_mut().spawn(());
-            session.world_mut().add_component(
-                char_id,
-                Transform {
-                    position: [0.0, 0.0, 0.0],
-                    rotation: [0.0, 0.0, 0.0, 1.0],
-                    scale: [0.01, 0.01, 0.01], // Mixamo: 100x scale, scaled to ~2m
-                },
-            );
-            session.world_mut().add_component(
-                char_id,
-                MeshRef {
-                    mesh_handle: *handle,
-                    base_color: [1.0, 1.0, 1.0, 1.0],
-                    metallic: 0.0,
-                    roughness: 0.5,
-                    base_color_texture: self.character_texture_handle,
-                },
-            );
-
-            // Attach skeletal mesh for bone-driven animation (rest pose).
-            use animation::SkeletalMesh;
-            let mut sm = SkeletalMesh::new();
-            for (i, ibm) in skeletal.inverse_bind_matrices.iter().enumerate() {
-                let parent = skeletal.bone_parents.get(i).and_then(|p| *p);
-                let _ = sm.add_bone_with_parent(*ibm, parent);
-            }
-            sm.bone_rest_locals = skeletal.bone_rest_locals.clone();
-            session.world_mut().add_component(
-                char_id,
-                engine_core::components::SkeletalMeshComponent {
-                    skeletal: sm,
-                    bone_animations: {
-                        let mut per_bone: Vec<Option<animation::Animation>> =
-                            vec![None; skeletal.bone_count as usize];
-                        for (i, bone_anim) in skeletal.animations.iter().enumerate() {
-                            if let Some(ba) = bone_anim {
-                                let mut a = animation::Animation::new(skeletal.duration);
-                                for (t, v) in ba.position_times.iter().zip(&ba.position_values) {
-                                    a.add_position_key(*t, cgmath::Vector3::new(v[0], v[1], v[2]));
-                                }
-                                for (t, v) in ba.rotation_times.iter().zip(&ba.rotation_values) {
-                                    a.add_rotation_key(
-                                        *t,
-                                        cgmath::Quaternion::new(v[3], v[0], v[1], v[2]),
-                                    );
-                                }
-                                per_bone[i] = Some(a);
-                            }
-                        }
-                        let anim_count = per_bone.iter().filter(|a| a.is_some()).count();
-                        tracing::info!(
-                            "got Mixamo animation (duration={:.1}s, {} bones animated)",
-                            skeletal.duration,
-                            anim_count
-                        );
-                        per_bone
-                    },
-                    time: 0.0,
-                },
-            );
-            tracing::info!(
-                "spawned character (id={}, bones={})",
-                char_id,
-                skeletal.bone_count
-            );
-
-            // Compute character center from IBM positions. The bones are at Y
-            // range from hips to head. Average of bone Y positions gives the
-            // character's world center. Note: do NOT apply a 0.04 here; the
-            // IBMs are already in their original glTF scale (~100 for Mixamo,
-            // so bone Y is in the ~[-100, 100] range). The model transform on
-            // the entity (scale 0.01) handles the world-space scaling.
-            let y_sum: f32 = skeletal
-                .inverse_bind_matrices
-                .iter()
-                .map(|ibm| -ibm.w.y)
-                .sum();
-            let y_avg: f32 = if !skeletal.inverse_bind_matrices.is_empty() {
-                y_sum / skeletal.inverse_bind_matrices.len() as f32
-            } else {
-                0.0
-            };
-            let y_min: f32 = skeletal
-                .inverse_bind_matrices
-                .iter()
-                .map(|ibm| -ibm.w.y)
-                .fold(f32::MAX, f32::min);
-            let y_max: f32 = skeletal
-                .inverse_bind_matrices
-                .iter()
-                .map(|ibm| -ibm.w.y)
-                .fold(f32::MIN, f32::max);
-            tracing::info!(
-                "character IBM positions: y_min={:.2} y_max={:.2} y_avg={:.2}",
-                y_min,
-                y_max,
-                y_avg,
-            );
+        for character in &self.characters {
+            characters::spawn_character(session.world_mut(), character);
         }
 
         self.last_event = if self.args.synctest {
@@ -1055,15 +876,15 @@ impl ApplicationHandler for App {
                         // advances in `animation_system` on each fixed step;
                         // advancing it per rendered frame made the animation
                         // run (render fps / 60) times too fast.
-                        let bone_matrices = if let Some(ref mut session) = self.game_session {
+                        let skeletons = if let Some(ref mut session) = self.game_session {
                             bone_matrices_system(session.world_mut(), 0.0)
                         } else if let Some(ref mut session) = self.ggrs_session {
                             bone_matrices_system(session.world_mut(), 0.0)
                         } else {
                             Vec::new()
                         };
-                        if !bone_matrices.is_empty() {
-                            r.update_bone_ssbo(&bone_matrices);
+                        for (offset, matrices) in &skeletons {
+                            r.update_bone_ssbo_at(*offset, matrices);
                         }
                     }
 

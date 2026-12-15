@@ -116,6 +116,7 @@ pub fn spawn_mod_entities(
                     metallic: 0.0,
                     roughness: 0.5,
                     base_color_texture: None,
+                    ..Default::default()
                 },
             );
 

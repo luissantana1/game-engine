@@ -10,12 +10,55 @@ pub struct TextureData {
     pub pixels: Vec<u8>,
 }
 
+/// How a material combines its texture with the vertex colour.
+///
+/// The N64 modes follow the n64-character asset contract
+/// (`documentation/3d/n64-character-skill/engine/ENGINE_INTEGRATION.md`):
+/// the material name says which one (`vertex_color`, `decal_*`, `tile_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MaterialBlend {
+    /// PBR lighting of `base_color * texture * vertex colour`.
+    #[default]
+    Pbr,
+    /// N64: the vertex colour only (shading is baked into it).
+    VertexColor,
+    /// N64: texture over the vertex colour by texture alpha (faces, emblems).
+    Decal,
+    /// N64: texture times vertex colour (tiled cloth).
+    Tile,
+}
+
+impl MaterialBlend {
+    /// The value the shader expects in its `material_mode` push constant.
+    pub fn shader_mode(self) -> u32 {
+        match self {
+            MaterialBlend::Pbr => 0,
+            MaterialBlend::VertexColor => 1,
+            MaterialBlend::Decal => 2,
+            MaterialBlend::Tile => 3,
+        }
+    }
+
+    /// Pick the blend mode from a glTF material name.
+    pub fn from_material_name(name: Option<&str>) -> Self {
+        match name {
+            Some("vertex_color") => MaterialBlend::VertexColor,
+            Some(n) if n.starts_with("decal_") => MaterialBlend::Decal,
+            Some(n) if n.starts_with("tile_") => MaterialBlend::Tile,
+            _ => MaterialBlend::Pbr,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GltfMaterial {
     pub base_color: [f32; 4],
     pub metallic: f32,
     pub roughness: f32,
     pub base_color_texture: Option<TextureData>,
+    pub blend: MaterialBlend,
+    /// The texture's sampler repeats (tiling) instead of clamping.
+    pub texture_repeat: bool,
 }
 
 impl Default for GltfMaterial {
@@ -25,6 +68,8 @@ impl Default for GltfMaterial {
             metallic: 0.0,
             roughness: 0.5,
             base_color_texture: None,
+            blend: MaterialBlend::Pbr,
+            texture_repeat: false,
         }
     }
 }
@@ -43,12 +88,30 @@ pub struct GltfBoneAnimation {
     pub rotation_values: Vec<[f32; 4]>,
 }
 
+/// One glTF animation, split per bone.
+#[derive(Debug, Clone, Default)]
+pub struct GltfClip {
+    pub name: String,
+    /// Clip length in seconds (`extras.duration`, else the last keyframe).
+    pub duration: f32,
+    /// `extras.loop`; clips without extras loop.
+    pub looping: bool,
+    /// `extras.root_motion`: the clip moves the `root` bone through space.
+    pub root_motion: bool,
+    /// Indexed like the skeleton's bones.
+    pub bones: Vec<Option<GltfBoneAnimation>>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GltfSkeletalData {
     pub inverse_bind_matrices: Vec<cgmath::Matrix4<f32>>,
     pub bone_count: u32,
+    /// The first clip's tracks (kept for callers that play one clip).
     pub animations: Vec<Option<GltfBoneAnimation>>,
+    /// The first clip's duration.
     pub duration: f32,
+    /// Every clip in the file, in file order.
+    pub clips: Vec<GltfClip>,
     pub bone_parents: Vec<Option<usize>>,
     /// Each joint's rest transform relative to its parent node (the glTF
     /// node's local TRS), in the same (topologically sorted) order.
@@ -132,6 +195,11 @@ fn extract_scene(
                 .map(|w| w.into_f32().collect())
                 .unwrap_or_default();
 
+            let colors: Vec<[f32; 4]> = reader
+                .read_colors(0)
+                .map(|c| c.into_rgba_f32().collect())
+                .unwrap_or_default();
+
             let has_bones = !joints.is_empty() && joints.len() == positions.len();
 
             let vertices: Vec<Vertex> = positions
@@ -140,7 +208,7 @@ fn extract_scene(
                 .map(|(i, &pos)| {
                     let normal = normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]);
                     let tex = tex_coords.get(i).copied().unwrap_or([0.0, 0.0]);
-                    if has_bones {
+                    let mut v = if has_bones {
                         let j = joints[i];
                         let w = weights.get(i).copied().unwrap_or([0.0, 0.0, 0.0, 0.0]);
                         Vertex::with_bones(
@@ -152,7 +220,11 @@ fn extract_scene(
                         )
                     } else {
                         Vertex::new(pos, normal, tex)
+                    };
+                    if let Some(c) = colors.get(i) {
+                        v.color = *c;
                     }
+                    v
                 })
                 .collect();
 
@@ -216,11 +288,11 @@ fn extract_scene(
                 }
             }
 
-            // Parse animations and map to per-bone data.
-            let mut animations: Vec<Option<GltfBoneAnimation>> = vec![None; bone_count];
-            let mut max_time: f32 = 0.0;
-
+            // Parse each glTF animation into its own clip, split per bone.
+            let mut clips: Vec<GltfClip> = Vec::new();
             for anim in gltf.animations() {
+                let mut bones: Vec<Option<GltfBoneAnimation>> = vec![None; bone_count];
+                let mut max_time: f32 = 0.0;
                 for channel in anim.channels() {
                     let sampler = channel.sampler();
                     let target = channel.target();
@@ -233,70 +305,57 @@ fn extract_scene(
                         continue;
                     }
 
-                    let input = sampler.input();
-                    let output = sampler.output();
-
-                    // Determine property type from accessor dimensions.
-                    // VEC4 = rotation (quaternion), VEC3 = translation/scale.
-                    let is_rotation =
-                        matches!(output.dimensions(), gltf::accessor::Dimensions::Vec4);
-
-                    // Read time keyframes from input accessor.
-                    let times: Vec<f32> = read_accessor_f32(&input, blob);
-
+                    let times: Vec<f32> = read_accessor_f32(&sampler.input(), blob);
                     if let Some(t) = times.last() {
                         max_time = max_time.max(*t);
                     }
-
-                    let entry = animations[bone_idx].get_or_insert_with(GltfBoneAnimation::default);
-
-                    if is_rotation {
-                        let vals = read_accessor_vec4(&output, blob);
-                        entry.rotation_times = times;
-                        entry.rotation_values = vals;
-                    } else {
-                        let vals = read_accessor_vec3(&output, blob);
-                        entry.position_times = times;
-                        entry.position_values = vals;
+                    let entry = bones[bone_idx].get_or_insert_with(GltfBoneAnimation::default);
+                    let output = sampler.output();
+                    match target.property() {
+                        gltf::animation::Property::Rotation => {
+                            entry.rotation_times = times;
+                            entry.rotation_values = read_accessor_vec4(&output, blob);
+                        }
+                        gltf::animation::Property::Translation => {
+                            entry.position_times = times;
+                            entry.position_values = read_accessor_vec3(&output, blob);
+                        }
+                        // Scale and morph weights are not animated by the engine.
+                        _ => {}
                     }
                 }
-            }
 
-            let some_count = animations.iter().filter(|a| a.is_some()).count();
-            // Log a sample of the first animated bone's keyframe data.
-            for (i, anim) in animations.iter().enumerate() {
-                if let Some(a) = anim {
-                    let rt = a.rotation_times.len();
-                    let pt = a.position_times.len();
-                    let rk = if !a.rotation_values.is_empty() {
-                        let v = a.rotation_values[0];
-                        format!("[{:.4},{:.4},{:.4},{:.4}]", v[0], v[1], v[2], v[3])
-                    } else {
-                        "none".into()
-                    };
-                    let pk = if !a.position_values.is_empty() {
-                        let v = a.position_values[0];
-                        format!("[{:.3},{:.3},{:.3}]", v[0], v[1], v[2])
-                    } else {
-                        "none".into()
-                    };
-                    tracing::info!(
-                        "ANIM-DIAG bone[{}]: rot_frames={} pos_frames={} first_rot={} first_pos={}",
-                        i,
-                        rt,
-                        pt,
-                        rk,
-                        pk,
-                    );
-                    break;
-                }
+                let extras: serde_json::Value = anim
+                    .extras()
+                    .as_ref()
+                    .and_then(|raw| serde_json::from_str(raw.get()).ok())
+                    .unwrap_or_default();
+                let duration = extras
+                    .get("duration")
+                    .and_then(|d| d.as_f64())
+                    .map_or(max_time, |d| d as f32);
+                let clip = GltfClip {
+                    name: anim
+                        .name()
+                        .map_or_else(|| format!("clip_{}", anim.index()), str::to_owned),
+                    duration,
+                    looping: extras.get("loop").and_then(|l| l.as_bool()).unwrap_or(true),
+                    root_motion: extras
+                        .get("root_motion")
+                        .and_then(|r| r.as_bool())
+                        .unwrap_or(false),
+                    bones,
+                };
+                tracing::info!(
+                    "clip '{}': {:.2}s, loop={}, root_motion={}, {} bones animated",
+                    clip.name,
+                    clip.duration,
+                    clip.looping,
+                    clip.root_motion,
+                    clip.bones.iter().filter(|b| b.is_some()).count(),
+                );
+                clips.push(clip);
             }
-            tracing::info!(
-                "ANIM-DIAG summary: {} bones total, {} bones animated, duration={:.3}s",
-                bone_count,
-                some_count,
-                max_time,
-            );
 
             // Topologically sort bones so every parent has a lower
             // index than its children. The GLB `skin.joints[]` order
@@ -311,7 +370,9 @@ fn extract_scene(
             let perm = topological_sort_bones(&bone_parents, bone_count);
             let ibms = apply_permutation_matrix4(&ibms, &perm);
             let rest_locals = apply_permutation_matrix4(&rest_locals, &perm);
-            let animations = apply_permutation_anim(&animations, &perm);
+            for clip in &mut clips {
+                clip.bones = apply_permutation_anim(&clip.bones, &perm);
+            }
             let bone_parents = reindex_parents(&bone_parents, &perm);
 
             // Verify the topological invariant: every non-root bone's
@@ -354,11 +415,16 @@ fn extract_scene(
                 }
             }
 
+            let (animations, duration) = clips
+                .first()
+                .map(|c| (c.bones.clone(), c.duration))
+                .unwrap_or_else(|| (vec![None; bone_count], 0.0));
             skeletal_data = Some(GltfSkeletalData {
                 bone_count: bone_count as u32,
                 inverse_bind_matrices: ibms,
                 animations,
-                duration: max_time,
+                duration,
+                clips,
                 bone_parents,
                 bone_rest_locals: rest_locals,
             });
@@ -423,11 +489,19 @@ fn extract_material(
     let base_color_texture = pbr.base_color_texture().and_then(|info| {
         load_texture_from_source(info.texture().source().source(), blob, base_dir)
     });
+    let texture_repeat = pbr.base_color_texture().is_some_and(|info| {
+        matches!(
+            info.texture().sampler().wrap_s(),
+            gltf::texture::WrappingMode::Repeat
+        )
+    });
     GltfMaterial {
         base_color: pbr.base_color_factor(),
         metallic: pbr.metallic_factor(),
         roughness: pbr.roughness_factor(),
         base_color_texture,
+        blend: MaterialBlend::from_material_name(mat.name()),
+        texture_repeat,
     }
 }
 
@@ -642,6 +716,7 @@ mod tests {
             metallic: 0.0,
             roughness: 0.5,
             base_color_texture: Some(tex),
+            ..Default::default()
         };
         let loaded = material.base_color_texture.unwrap();
         assert_eq!(loaded.width, 2);
@@ -656,7 +731,73 @@ mod tests {
             metallic: 0.0,
             roughness: 0.5,
             base_color_texture: None,
+            ..Default::default()
         };
         assert!(material.base_color_texture.is_none());
+    }
+
+    #[test]
+    fn material_blend_from_name() {
+        use MaterialBlend::*;
+        assert_eq!(
+            MaterialBlend::from_material_name(Some("vertex_color")),
+            VertexColor
+        );
+        assert_eq!(MaterialBlend::from_material_name(Some("decal_face")), Decal);
+        assert_eq!(MaterialBlend::from_material_name(Some("tile_0")), Tile);
+        assert_eq!(MaterialBlend::from_material_name(Some("Material.001")), Pbr);
+        assert_eq!(MaterialBlend::from_material_name(None), Pbr);
+    }
+
+    fn farmer_path() -> String {
+        format!(
+            "{}/../../assets/characters/farmer/farmer.glb",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    // Regression: every glTF animation used to be merged into one track set,
+    // so a file with idle + walk + chop played all of them at once.
+    #[test]
+    fn clips_load_separately_with_extras() {
+        let scene = load_gltf_scene(&farmer_path()).unwrap();
+        let sk = scene.skeletal_data.unwrap();
+        let names: Vec<_> = sk.clips.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["idle", "walk", "walk_inplace", "chop", "jump"]);
+
+        let chop = &sk.clips[3];
+        assert!((chop.duration - 0.8).abs() < 1e-6);
+        assert!(!chop.looping);
+        assert!(!chop.root_motion);
+        assert!(sk.clips[1].root_motion, "walk moves the root");
+        // Idle animates fewer bones than chop: tracks were not merged.
+        let animated = |c: &GltfClip| c.bones.iter().filter(|b| b.is_some()).count();
+        assert!(animated(&sk.clips[0]) < animated(chop));
+        assert_eq!(sk.bone_count, 16);
+    }
+
+    #[test]
+    fn n64_materials_and_vertex_colors_load() {
+        let scene = load_gltf_scene(&farmer_path()).unwrap();
+        let blends: Vec<_> = scene.meshes.iter().map(|m| m.material.blend).collect();
+        assert_eq!(
+            blends,
+            [
+                MaterialBlend::VertexColor,
+                MaterialBlend::Decal,
+                MaterialBlend::Tile
+            ]
+        );
+        // The face decal clamps, the plaid tile repeats.
+        assert!(!scene.meshes[1].material.texture_repeat);
+        assert!(scene.meshes[2].material.texture_repeat);
+        // Vertex colours are read (the body is not all white).
+        assert!(
+            scene.meshes[0]
+                .mesh
+                .vertices
+                .iter()
+                .any(|v| v.color != [1.0, 1.0, 1.0, 1.0])
+        );
     }
 }

@@ -11,6 +11,12 @@ struct SceneUBO {
     light_colors: array<vec4<f32>, 8>,
     light_count: u32,
     shadow_enabled: u32,
+    screen_width: u32,
+    screen_height: u32,
+    tiles_x: u32,
+    tiles_y: u32,
+    tile_size: u32,
+    _pad: u32,
     light_space: mat4x4<f32>,
 }
 
@@ -20,8 +26,17 @@ var shadowTex: texture_2d<f32>;
 @group(0) @binding(2)
 var shadowSamp: sampler;
 
-@group(0) @binding(3)
+// Set 2: this draw's texture (a 1x1 white texture when it has none).
+@group(2) @binding(0)
 var baseColorTex: texture_2d<f32>;
+
+@group(2) @binding(1)
+var baseColorSamp: sampler;
+
+// N64 material modes (push constant `material_mode`).
+const MODE_PBR: u32 = 0u;
+const MODE_DECAL: u32 = 2u;
+const MODE_TILE: u32 = 3u;
 
 fn fresnel_schlick(cos_theta: f32, F0: vec3<f32>) -> vec3<f32> {
     return F0 + (1.0 - F0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
@@ -93,16 +108,41 @@ fn main(
     @location(3) fragTexCoord: vec2<f32>,
     @location(4) fragMetallic: f32,
     @location(5) fragRoughness: f32,
+    @location(6) @interpolate(flat) fragMaterialMode: u32,
+    @location(7) fragVertexColor: vec4<f32>,
 ) -> @location(0) vec4<f32> {
     let N = normalize(fragNormal);
+    // Sample before branching: texture sampling needs uniform control flow.
+    let texColor = textureSample(baseColorTex, baseColorSamp, fragTexCoord);
+
+    if (fragMaterialMode != MODE_PBR) {
+        // N64 look: vertex colour (with baked shading), combined with the
+        // texture per the material, then simple Lambert from the key light:
+        // ambient 0.55 + diffuse 0.45 (the n64-character contract).
+        var albedo = fragVertexColor.rgb;
+        if (fragMaterialMode == MODE_DECAL) {
+            albedo = mix(fragVertexColor.rgb, texColor.rgb, texColor.a);
+        } else if (fragMaterialMode == MODE_TILE) {
+            albedo = fragVertexColor.rgb * texColor.rgb;
+        }
+        var L = normalize(vec3<f32>(0.4, 1.0, 0.6));
+        if (scene.light_count > 0u) {
+            let p = scene.light_positions[0];
+            if (p.w < 0.5) {
+                L = normalize(p.xyz + 1e-8);
+            }
+        }
+        let diffuse = max(dot(N, L), 0.0);
+        return vec4<f32>(albedo * (0.55 + 0.45 * diffuse), fragVertexColor.a);
+    }
+
     // Camera position in world space: for a rigid view matrix [R | t],
     // the eye is -R^T * t.
     let view_rot = mat3x3<f32>(scene.view[0].xyz, scene.view[1].xyz, scene.view[2].xyz);
     let camera_pos = -(transpose(view_rot) * scene.view[3].xyz);
     let V = normalize(camera_pos - fragWorldPos + 1e-8);
 
-    let texColor = textureSample(baseColorTex, shadowSamp, fragTexCoord);
-    let baseColor = fragColor.rgb * texColor.rgb;
+    let baseColor = fragColor.rgb * texColor.rgb * fragVertexColor.rgb;
 
     let F0 = mix(vec3<f32>(0.04), baseColor, fragMetallic);
 

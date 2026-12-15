@@ -38,7 +38,32 @@ struct TextureGpuData {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    /// Set 2 (texture + sampler) for draws that use this texture. Freed
+    /// with `material_descriptor_pool`.
+    material_set: vk::DescriptorSet,
 }
+
+/// How a texture is sampled. See [`Renderer::upload_texture_with_options`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextureOptions {
+    /// Generate a mip chain. Pixel-art textures (N64 characters) look
+    /// better without one.
+    pub mipmaps: bool,
+    /// Repeat outside [0, 1] (tiling) instead of clamping to the edge.
+    pub repeat: bool,
+}
+
+impl Default for TextureOptions {
+    fn default() -> Self {
+        Self {
+            mipmaps: true,
+            repeat: true,
+        }
+    }
+}
+
+/// Maximum number of textures (each has its own set 2).
+const MAX_TEXTURES: u32 = 512;
 
 include!(concat!(env!("OUT_DIR"), "/triangle_vert.rs"));
 include!(concat!(env!("OUT_DIR"), "/triangle_frag.rs"));
@@ -71,6 +96,21 @@ struct PushConstants {
     base_color: [f32; 4],
     metallic: f32,
     roughness: f32,
+    material_mode: u32,
+    bone_offset: u32,
+}
+
+impl PushConstants {
+    fn for_renderable(renderable: &Renderable) -> Self {
+        Self {
+            model: Matrix4::from(renderable.transform),
+            base_color: renderable.base_color,
+            metallic: renderable.metallic,
+            roughness: renderable.roughness,
+            material_mode: renderable.material_mode,
+            bone_offset: renderable.bone_offset,
+        }
+    }
 }
 
 #[repr(C)]
@@ -117,6 +157,12 @@ pub struct Renderable {
     pub metallic: f32,
     pub roughness: f32,
     pub base_color_texture: Option<TextureHandle>,
+    /// Shading: 0 = PBR, 1 = N64 vertex colour, 2 = N64 decal, 3 = N64 tile
+    /// (see `gltf_loader::MaterialBlend::shader_mode`).
+    pub material_mode: u32,
+    /// First bone of this mesh's skeleton in the bone buffer
+    /// (see [`Renderer::update_bone_ssbo_at`]).
+    pub bone_offset: u32,
 }
 
 pub struct Scene {
@@ -187,6 +233,9 @@ pub struct Renderer {
     pipeline_cache: vk::PipelineCache,
     shadow_sampler: vk::Sampler,
     texture_sampler: vk::Sampler,
+    texture_sampler_clamp: vk::Sampler,
+    material_descriptor_set_layout: vk::DescriptorSetLayout,
+    material_descriptor_pool: vk::DescriptorPool,
     shadow_map_image: vk::Image,
     shadow_map_memory: vk::DeviceMemory,
     shadow_map_view: vk::ImageView,
@@ -370,6 +419,9 @@ impl Renderer {
             descriptor_set: vk::DescriptorSet::null(),
             shadow_sampler: vk::Sampler::null(),
             texture_sampler: vk::Sampler::null(),
+            texture_sampler_clamp: vk::Sampler::null(),
+            material_descriptor_set_layout: vk::DescriptorSetLayout::null(),
+            material_descriptor_pool: vk::DescriptorPool::null(),
             shadow_map_image: vk::Image::null(),
             shadow_map_memory: vk::DeviceMemory::null(),
             shadow_map_view: vk::ImageView::null(),
@@ -946,39 +998,32 @@ impl Renderer {
 
             let mut total_triangles = 0u32;
             let mut draw_calls = 0u32;
-            let mut current_texture = self.default_texture_handle;
+            let mut current_texture: Option<TextureHandle> = None;
 
             for renderable in &scene.renderables {
-                let model = Matrix4::from(renderable.transform);
                 if let Some(mesh) = self.mesh_cache.get(&renderable.mesh) {
+                    // Each texture has its own set 2. Rewriting one shared
+                    // descriptor while recording made every draw in the frame
+                    // use the last texture written.
                     let tex_handle = renderable
                         .base_color_texture
+                        .filter(|h| self.texture_cache.contains_key(h))
                         .unwrap_or(self.default_texture_handle);
-                    if tex_handle != current_texture {
-                        if let Some(tex) = self.texture_cache.get(&tex_handle) {
-                            let tex_info = vk::DescriptorImageInfo::builder()
-                                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-                                .image_view(tex.view)
-                                .sampler(self.texture_sampler);
-                            let tex_infos = [tex_info];
-                            let write = vk::WriteDescriptorSet::builder()
-                                .dst_set(self.descriptor_set)
-                                .dst_binding(3)
-                                .dst_array_element(0)
-                                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                                .image_info(&tex_infos);
-                            device
-                                .update_descriptor_sets(&[write], &[] as &[vk::CopyDescriptorSet]);
-                        }
-                        current_texture = tex_handle;
+                    if current_texture != Some(tex_handle)
+                        && let Some(tex) = self.texture_cache.get(&tex_handle)
+                    {
+                        device.cmd_bind_descriptor_sets(
+                            command_buffer,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            self.pipeline_layout,
+                            2,
+                            &[tex.material_set],
+                            &[],
+                        );
+                        current_texture = Some(tex_handle);
                     }
 
-                    let pc = PushConstants {
-                        model,
-                        base_color: renderable.base_color,
-                        metallic: renderable.metallic,
-                        roughness: renderable.roughness,
-                    };
+                    let pc = PushConstants::for_renderable(renderable);
                     let pc_bytes = std::slice::from_raw_parts(
                         &pc as *const PushConstants as *const u8,
                         size_of::<PushConstants>(),
@@ -1920,16 +1965,42 @@ impl Renderer {
                 RenderError::InitFailed(format!("create_descriptor_set_layout(bone): {e}"))
             })?;
 
+        // Set 2: the draw's texture and sampler, one set per texture.
+        let material_bindings = &[
+            vk::DescriptorSetLayoutBinding::builder()
+                .binding(0)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            vk::DescriptorSetLayoutBinding::builder()
+                .binding(1)
+                .descriptor_type(vk::DescriptorType::SAMPLER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+        ];
+        let material_info =
+            vk::DescriptorSetLayoutCreateInfo::builder().bindings(material_bindings);
+        self.material_descriptor_set_layout = device
+            .create_descriptor_set_layout(&material_info, None)
+            .map_err(|e| {
+                RenderError::InitFailed(format!("create_descriptor_set_layout(material): {e}"))
+            })?;
+
         let push_range = vk::PushConstantRange::builder()
             .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
             .offset(0)
             .size(size_of::<PushConstants>() as u32);
         let push_ranges = &[push_range];
-        // Phase 5: pipeline layout now uses 2 descriptor sets:
-        // set 0 = UBO + textures, set 1 = bone SSBO
+        // set 0 = UBO + shadow map + light lists, set 1 = bone SSBO,
+        // set 2 = the draw's texture
+        let main_set_layouts = [
+            self.descriptor_set_layout,
+            self.bone_descriptor_set_layout,
+            self.material_descriptor_set_layout,
+        ];
         let set_layouts = [self.descriptor_set_layout, self.bone_descriptor_set_layout];
         let layout_info = vk::PipelineLayoutCreateInfo::builder()
-            .set_layouts(&set_layouts)
+            .set_layouts(&main_set_layouts)
             .push_constant_ranges(push_ranges);
         self.pipeline_layout = device
             .create_pipeline_layout(&layout_info, None)
@@ -2025,10 +2096,19 @@ impl Renderer {
     /// `matrices.len()` must be `<= MAX_BONES`. Excess matrices are
     /// silently dropped.
     pub fn update_bone_ssbo(&mut self, matrices: &[cgmath::Matrix4<f32>]) {
+        self.update_bone_ssbo_at(0, matrices);
+    }
+
+    /// Write `matrices` into the bone SSBO starting at bone `offset`, so
+    /// several skeletons can share the buffer. Draws select their range
+    /// with [`Renderable::bone_offset`]. Matrices past `MAX_BONES` are
+    /// dropped.
+    pub fn update_bone_ssbo_at(&mut self, offset: u32, matrices: &[cgmath::Matrix4<f32>]) {
         if self.bone_ssbo_mapped.is_null() {
             return;
         }
-        let count = matrices.len().min(MAX_BONES as usize);
+        let start = (offset as usize).min(MAX_BONES as usize);
+        let count = matrices.len().min(MAX_BONES as usize - start);
         if count == 0 {
             return;
         }
@@ -2037,9 +2117,9 @@ impl Renderer {
                 self.bone_ssbo_mapped as *mut cgmath::Matrix4<f32>,
                 MAX_BONES as usize,
             );
-            dst[..count].copy_from_slice(&matrices[..count]);
+            dst[start..start + count].copy_from_slice(&matrices[..count]);
         }
-        self.bone_count = count as u32;
+        self.bone_count = self.bone_count.max((start + count) as u32);
     }
 
     /// Phase 5 (skeletal): bind the bone descriptor set (set 1)
@@ -2306,7 +2386,7 @@ impl Renderer {
             .build()
     }
 
-    unsafe fn vertex_attribute_descriptions() -> [vk::VertexInputAttributeDescription; 5] {
+    unsafe fn vertex_attribute_descriptions() -> [vk::VertexInputAttributeDescription; 6] {
         let pos = vk::VertexInputAttributeDescription::builder()
             .binding(0)
             .location(0)
@@ -2340,7 +2420,13 @@ impl Renderer {
             .format(vk::Format::R32G32B32A32_SFLOAT)
             .offset(48)
             .build();
-        [pos, normal, tex, bone_ids, weights]
+        let color = vk::VertexInputAttributeDescription::builder()
+            .binding(0)
+            .location(5)
+            .format(vk::Format::R32G32B32A32_SFLOAT)
+            .offset(64)
+            .build();
+        [pos, normal, tex, bone_ids, weights, color]
     }
 
     unsafe fn create_shadow_pipeline(&mut self) -> Result<(), RenderError> {
@@ -2525,13 +2611,7 @@ impl Renderer {
                 &[],
             );
 
-            let model = Matrix4::from(renderable.transform);
-            let pc = PushConstants {
-                model,
-                base_color: renderable.base_color,
-                metallic: renderable.metallic,
-                roughness: renderable.roughness,
-            };
+            let pc = PushConstants::for_renderable(renderable);
             let pc_bytes = std::slice::from_raw_parts(
                 &pc as *const PushConstants as *const u8,
                 size_of::<PushConstants>(),
@@ -2777,12 +2857,45 @@ impl Renderer {
             .max_lod(16.0)
             .max_anisotropy(1.0);
         self.texture_sampler = device.create_sampler(&info, None).unwrap();
+
+        let clamp_info = vk::SamplerCreateInfo::builder()
+            .mag_filter(vk::Filter::LINEAR)
+            .min_filter(vk::Filter::LINEAR)
+            .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+            .min_lod(0.0)
+            .max_lod(16.0)
+            .max_anisotropy(1.0);
+        self.texture_sampler_clamp = device.create_sampler(&clamp_info, None).unwrap();
+
+        // Pool for the per-texture sets (set 2). Created here because the
+        // default texture is uploaded right after the samplers.
+        let pool_sizes = &[
+            vk::DescriptorPoolSize::builder()
+                .type_(vk::DescriptorType::SAMPLED_IMAGE)
+                .descriptor_count(MAX_TEXTURES),
+            vk::DescriptorPoolSize::builder()
+                .type_(vk::DescriptorType::SAMPLER)
+                .descriptor_count(MAX_TEXTURES),
+        ];
+        let pool_info = vk::DescriptorPoolCreateInfo::builder()
+            .pool_sizes(pool_sizes)
+            .max_sets(MAX_TEXTURES);
+        self.material_descriptor_pool =
+            device
+                .create_descriptor_pool(&pool_info, None)
+                .map_err(|e| {
+                    RenderError::InitFailed(format!("create_descriptor_pool(material): {e}"))
+                })?;
         Ok(())
     }
 
     unsafe fn create_default_texture(&mut self, instance: &Instance) -> Result<(), RenderError> {
         let pixels = vec![255u8, 255, 255, 255]; // 1x1 white pixel
-        let handle = self.upload_texture_impl(1, 1, &pixels, instance)?;
+        let handle =
+            self.upload_texture_impl(1, 1, &pixels, instance, TextureOptions::default())?;
         self.default_texture_handle = handle;
         Ok(())
     }
@@ -2795,7 +2908,21 @@ impl Renderer {
         pixels: &[u8],
         instance: &Instance,
     ) -> Result<TextureHandle, RenderError> {
-        unsafe { self.upload_texture_impl(width, height, pixels, instance) }
+        unsafe {
+            self.upload_texture_impl(width, height, pixels, instance, TextureOptions::default())
+        }
+    }
+
+    /// Upload a RGBA8 (sRGB) texture with explicit sampling options.
+    pub fn upload_texture_with_options(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        instance: &Instance,
+        options: TextureOptions,
+    ) -> Result<TextureHandle, RenderError> {
+        unsafe { self.upload_texture_impl(width, height, pixels, instance, options) }
     }
 
     unsafe fn upload_texture_impl(
@@ -2804,13 +2931,18 @@ impl Renderer {
         height: u32,
         pixels: &[u8],
         instance: &Instance,
+        options: TextureOptions,
     ) -> Result<TextureHandle, RenderError> {
         let device = self.device.as_ref().unwrap();
         let handle = self.next_texture_id;
         self.next_texture_id += 1;
 
         let size = (width * height * 4) as u64;
-        let mip_levels = Self::max_mip_levels(width, height);
+        let mip_levels = if options.mipmaps {
+            Self::max_mip_levels(width, height)
+        } else {
+            1
+        };
 
         // Staging buffer
         let (staging, staging_mem) = Self::create_buffer(
@@ -2905,12 +3037,45 @@ impl Renderer {
             mip_levels,
         );
 
+        let layouts = [self.material_descriptor_set_layout];
+        let alloc_info = vk::DescriptorSetAllocateInfo::builder()
+            .descriptor_pool(self.material_descriptor_pool)
+            .set_layouts(&layouts);
+        let material_set = device.allocate_descriptor_sets(&alloc_info).map_err(|e| {
+            RenderError::InitFailed(format!(
+                "allocate texture descriptor set (limit {MAX_TEXTURES} textures): {e}"
+            ))
+        })?[0];
+        let image_infos = [vk::DescriptorImageInfo::builder()
+            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .image_view(view)];
+        let sampler = if options.repeat {
+            self.texture_sampler
+        } else {
+            self.texture_sampler_clamp
+        };
+        let sampler_infos = [vk::DescriptorImageInfo::builder().sampler(sampler)];
+        let writes = [
+            vk::WriteDescriptorSet::builder()
+                .dst_set(material_set)
+                .dst_binding(0)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                .image_info(&image_infos),
+            vk::WriteDescriptorSet::builder()
+                .dst_set(material_set)
+                .dst_binding(1)
+                .descriptor_type(vk::DescriptorType::SAMPLER)
+                .image_info(&sampler_infos),
+        ];
+        device.update_descriptor_sets(&writes, &[] as &[vk::CopyDescriptorSet]);
+
         self.texture_cache.insert(
             handle,
             TextureGpuData {
                 image,
                 memory,
                 view,
+                material_set,
             },
         );
         Ok(handle)
@@ -4075,6 +4240,15 @@ impl Renderer {
             device.destroy_sampler(self.texture_sampler, None);
             self.texture_sampler = vk::Sampler::null();
         }
+        if self.texture_sampler_clamp != vk::Sampler::null() {
+            device.destroy_sampler(self.texture_sampler_clamp, None);
+            self.texture_sampler_clamp = vk::Sampler::null();
+        }
+        // Frees every texture's set 2.
+        if self.material_descriptor_pool != vk::DescriptorPool::null() {
+            device.destroy_descriptor_pool(self.material_descriptor_pool, None);
+            self.material_descriptor_pool = vk::DescriptorPool::null();
+        }
         if self.shadow_map_view != vk::ImageView::null() {
             device.destroy_image_view(self.shadow_map_view, None);
             self.shadow_map_view = vk::ImageView::null();
@@ -4202,6 +4376,10 @@ impl Renderer {
         // AFTER the pipeline layouts. The bone layout was
         // previously leaked across reinit cycles, leaving a
         // stale Vulkan object that could trigger GPU faults.
+        if self.material_descriptor_set_layout != vk::DescriptorSetLayout::null() {
+            device.destroy_descriptor_set_layout(self.material_descriptor_set_layout, None);
+            self.material_descriptor_set_layout = vk::DescriptorSetLayout::null();
+        }
         if self.bone_descriptor_set_layout != vk::DescriptorSetLayout::null() {
             device.destroy_descriptor_set_layout(self.bone_descriptor_set_layout, None);
             self.bone_descriptor_set_layout = vk::DescriptorSetLayout::null();

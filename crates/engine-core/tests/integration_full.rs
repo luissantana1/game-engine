@@ -115,6 +115,7 @@ fn test_animation_with_mesh_ref_produces_renderable() {
             metallic: 0.0,
             roughness: 0.5,
             base_color_texture: None,
+            ..Default::default()
         },
     );
 

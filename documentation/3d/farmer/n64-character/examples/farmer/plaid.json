@@ -1,0 +1,63 @@
+{
+ "palette": {
+  "r": [
+   178,
+   38,
+   32
+  ],
+  "s": [
+   150,
+   30,
+   28
+  ],
+  "d": [
+   105,
+   22,
+   24
+  ],
+  "x": [
+   62,
+   14,
+   16
+  ],
+  "l": [
+   228,
+   208,
+   190
+  ]
+ },
+ "rows": [
+  "xxxxxxdddddddddddddddddddddddddd",
+  "xxxxxxdddddddddddddddddddddddddd",
+  "xxxxxxdddddddddddddddddddddddddd",
+  "xxxxxxdddddddddddddddddddddddddd",
+  "xxxxxxdddddddddddddddddddddddddd",
+  "xxxxxxdddddddddddddddddddddddddd",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddssssdddsssslssssdddsssssss",
+  "ddddddssssdddsssslssssdddsssssss",
+  "ddddddssssdddsssslssssdddsssssss",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddllllllllllllllllllllllllll",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddssssdddsssslssssdddsssssss",
+  "ddddddssssdddsssslssssdddsssssss",
+  "ddddddssssdddsssslssssdddsssssss",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr",
+  "ddddddrrrrsssrrrrlrrrrsssrrrrrrr"
+ ]
+}

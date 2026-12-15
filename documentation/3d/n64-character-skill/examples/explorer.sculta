@@ -1,0 +1,34 @@
+# N64-style example character "explorer". Sculta coords: Z up, metres.
+# Character faces -Y. Character's LEFT is +X. Part names = bone names
+# (extra pieces use "<bone>__<piece>", e.g. head__nose).
+SUN = (0.3, -0.6, 1.0)
+SKIN = (0.96, 0.78, 0.60)
+HAIR = (0.35, 0.20, 0.10)
+TUNIC = (0.15, 0.55, 0.55)
+PANTS = (0.50, 0.33, 0.18)
+BOOT = (0.28, 0.16, 0.10)
+
+# ---- legs (left = +X) ----
+foot_l = box(0.09, 0.16, 0.06, at=(0.07, -0.03, 0.03)) | bevel(all, 0.012) | flat() | vcolor(color=BOOT, sun=SUN, ambient=0.5) | pivot((0.07, 0, 0.06))
+shin_l = box(0.08, 0.08, 0.16, at=(0.07, 0, 0.14)) | flat() | vcolor(color=PANTS, sun=SUN, ambient=0.5) | pivot((0.07, 0, 0.22))
+thigh_l = box(0.09, 0.09, 0.16, at=(0.07, 0, 0.30)) | flat() | vcolor(color=PANTS, sun=SUN, ambient=0.5) | pivot((0.07, 0, 0.38))
+foot_r = box(0.09, 0.16, 0.06, at=(-0.07, -0.03, 0.03)) | bevel(all, 0.012) | flat() | vcolor(color=BOOT, sun=SUN, ambient=0.5) | pivot((-0.07, 0, 0.06))
+shin_r = box(0.08, 0.08, 0.16, at=(-0.07, 0, 0.14)) | flat() | vcolor(color=PANTS, sun=SUN, ambient=0.5) | pivot((-0.07, 0, 0.22))
+thigh_r = box(0.09, 0.09, 0.16, at=(-0.07, 0, 0.30)) | flat() | vcolor(color=PANTS, sun=SUN, ambient=0.5) | pivot((-0.07, 0, 0.38))
+
+# ---- body ----
+hips = box(0.22, 0.14, 0.10, at=(0, 0, 0.40)) | flat() | vcolor(color=PANTS, sun=SUN, ambient=0.5) | pivot((0, 0, 0.40))
+spine = box(0.26, 0.16, 0.22, at=(0, 0, 0.55)) | bevel(vertical, 0.03) | flat() | vcolor(color=TUNIC, sun=SUN, ambient=0.5) | pivot((0, 0, 0.44))
+
+# ---- arms (hanging down) ----
+upperarm_l = box(0.07, 0.07, 0.13, at=(0.165, 0, 0.58)) | flat() | vcolor(color=TUNIC, sun=SUN, ambient=0.5) | pivot((0.165, 0, 0.64))
+forearm_l = box(0.065, 0.065, 0.11, at=(0.165, 0, 0.46)) | flat() | vcolor(color=SKIN, sun=SUN, ambient=0.5) | pivot((0.165, 0, 0.515))
+hand_l = icosphere(0.05, subdiv=0, at=(0.165, 0, 0.37)) | smooth(80) | vcolor(color=SKIN, sun=SUN, ambient=0.5) | pivot((0.165, 0, 0.41))
+upperarm_r = box(0.07, 0.07, 0.13, at=(-0.165, 0, 0.58)) | flat() | vcolor(color=TUNIC, sun=SUN, ambient=0.5) | pivot((-0.165, 0, 0.64))
+forearm_r = box(0.065, 0.065, 0.11, at=(-0.165, 0, 0.46)) | flat() | vcolor(color=SKIN, sun=SUN, ambient=0.5) | pivot((-0.165, 0, 0.515))
+hand_r = icosphere(0.05, subdiv=0, at=(-0.165, 0, 0.37)) | smooth(80) | vcolor(color=SKIN, sun=SUN, ambient=0.5) | pivot((-0.165, 0, 0.41))
+
+# ---- head ----
+head = sphere(0.17, segs=10, rings=8, at=(0, 0, 0.84)) | smooth(80) | vcolor(color=SKIN, sun=SUN, ambient=0.5) | pivot((0, 0, 0.66)) | decal_anchor("face", size=(0.24, 0.20, 0.1), at=(0, -0.17, 0.83), normal=(0, -1, 0), up=(0, 0, 1))
+head__nose = icosphere(0.035, subdiv=0, at=(0, -0.17, 0.81)) | smooth(80) | vcolor(color=SKIN, sun=SUN, ambient=0.5) | pivot((0, 0, 0.66))
+head__hair = sphere(0.18, segs=10, rings=7, at=(0, 0.01, 0.85)) | cut(box(0.5, 0.5, 0.3), at=(0, -0.20, 0.75)) | cut(box(0.5, 0.5, 0.2), at=(0, 0.1, 0.64)) | smooth(60) | vcolor(color=HAIR, sun=SUN, ambient=0.5) | pivot((0, 0, 0.66))

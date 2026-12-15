@@ -1,0 +1,11 @@
+[package]
+name = "n64_anim"
+version = "0.1.0"
+edition = "2021"
+description = "Reference runtime for n64-character assets: skinned glTF clips, frame events, root motion and a JSON state machine."
+
+[dependencies]
+gltf = { version = "1", default-features = false, features = ["utils", "extras", "names"] }
+glam = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

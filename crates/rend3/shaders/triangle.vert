@@ -6,12 +6,18 @@ layout(location = 2) in vec2 inTexCoord;
 // Phase 5 (skeletal): bone attributes (locations 3 and 4)
 layout(location = 3) in uvec4 inBoneIds;
 layout(location = 4) in vec4 inWeights;
+// Linear vertex colour (glTF COLOR_0); white for meshes without one.
+layout(location = 5) in vec4 inColor;
 
 layout(push_constant) uniform PushConstants {
     mat4 model;
     vec4 base_color;
     float metallic;
     float roughness;
+    // 0 = PBR, 1 = N64 vertex colour, 2 = N64 decal, 3 = N64 tile.
+    uint material_mode;
+    // First bone of this draw's skeleton in the shared bone buffer.
+    uint bone_offset;
 } pc;
 
 layout(binding = 0) uniform SceneUBO {
@@ -45,6 +51,8 @@ layout(location = 2) out vec3 fragNormal;
 layout(location = 3) out vec2 fragTexCoord;
 layout(location = 4) out float fragMetallic;
 layout(location = 5) out float fragRoughness;
+layout(location = 6) flat out uint fragMaterialMode;
+layout(location = 7) out vec4 fragVertexColor;
 
 void main() {
     // Phase 5 (skeletal): compute the skinning matrix. For
@@ -56,10 +64,11 @@ void main() {
         // Each weight contributes one bone matrix. The sum
         // of weights should be 1.0 for a properly-skinned vertex,
         // but we don't assume that here.
-        mat4 s0 = bones.bone_matrices[inBoneIds.x] * inWeights.x;
-        mat4 s1 = bones.bone_matrices[inBoneIds.y] * inWeights.y;
-        mat4 s2 = bones.bone_matrices[inBoneIds.z] * inWeights.z;
-        mat4 s3 = bones.bone_matrices[inBoneIds.w] * inWeights.w;
+        uint o = pc.bone_offset;
+        mat4 s0 = bones.bone_matrices[o + inBoneIds.x] * inWeights.x;
+        mat4 s1 = bones.bone_matrices[o + inBoneIds.y] * inWeights.y;
+        mat4 s2 = bones.bone_matrices[o + inBoneIds.z] * inWeights.z;
+        mat4 s3 = bones.bone_matrices[o + inBoneIds.w] * inWeights.w;
         skin = s0 + s1 + s2 + s3;
     } else {
         skin = mat4(1.0);
@@ -70,13 +79,13 @@ void main() {
     gl_Position = scene.proj * scene.view * world_pos;
     fragColor = pc.base_color;
     fragWorldPos = world_pos.xyz;
-    // Note: the normal is also affected by skin, but we approximate
-    // by just transforming it with the model matrix (not the skin).
-    // This works for non-skeletal meshes; for skeletal meshes,
-    // we'd need to transform the normal with the skin's upper-left
-    // 3x3 inverse-transpose. We keep this simple for now.
-    fragNormal = normalize(mat3(pc.model) * inNormal);
+    // Rotate the normal with the skin too, so lighting follows animated
+    // limbs. (Exact for rigid and uniformly scaled bones, which is what the
+    // characters use; non-uniform scale would need the inverse-transpose.)
+    fragNormal = normalize(mat3(pc.model) * mat3(skin) * inNormal);
     fragTexCoord = inTexCoord;
     fragMetallic = pc.metallic;
     fragRoughness = pc.roughness;
+    fragMaterialMode = pc.material_mode;
+    fragVertexColor = inColor;
 }

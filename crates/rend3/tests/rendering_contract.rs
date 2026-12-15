@@ -94,6 +94,7 @@ fn test_renderable_struct() {
         metallic: 0.0,
         roughness: 0.5,
         base_color_texture: None,
+        ..Default::default()
     };
     assert_eq!(renderable.mesh, 0);
     assert_eq!(renderable.metallic, 0.0);

@@ -34,13 +34,63 @@ impl Default for AnimatorComponent {
 #[derive(Debug, Clone)]
 pub struct SkeletalMeshComponent {
     pub skeletal: animation::SkeletalMesh,
-    /// Per-bone animations. `Vec` length must match `skeletal.bone_count`.
-    /// `Some(anim)` = drive this bone with `anim`. `None` = rest pose
-    /// (identity, no movement). If the Vec is empty, all bones stay at
-    /// rest pose.
-    pub bone_animations: Vec<Option<animation::Animation>>,
-    /// Playback time for all bone animations.
+    /// Every clip this skeleton can play.
+    pub clips: Vec<SkeletalClip>,
+    /// Index into `clips` of the clip playing now.
+    pub current_clip: usize,
+    /// Playback time in the current clip, in seconds.
     pub time: f32,
+    /// Demo playback: move to the next clip once the current one has been
+    /// shown for a while (see `animation_system`).
+    pub auto_cycle: bool,
+    /// First bone of this skeleton in the renderer's shared bone buffer.
+    pub bone_offset: u32,
+}
+
+/// One animation clip, split per bone.
+#[cfg(feature = "animation")]
+#[derive(Debug, Clone, Default)]
+pub struct SkeletalClip {
+    pub name: String,
+    /// Per-bone tracks, indexed like the skeleton. `None` = rest pose.
+    pub bones: Vec<Option<animation::Animation>>,
+    pub duration: f32,
+    pub looping: bool,
+}
+
+#[cfg(feature = "animation")]
+impl SkeletalClip {
+    /// The time to sample at `time` seconds into the clip: looping clips
+    /// wrap, one-shot clips hold their last pose.
+    pub fn sample_time(&self, time: f32) -> f32 {
+        if self.duration <= 0.0 {
+            0.0
+        } else if self.looping {
+            time.rem_euclid(self.duration)
+        } else {
+            time.clamp(0.0, self.duration)
+        }
+    }
+}
+
+#[cfg(feature = "animation")]
+impl SkeletalMeshComponent {
+    pub fn current(&self) -> Option<&SkeletalClip> {
+        self.clips.get(self.current_clip)
+    }
+
+    /// Switch to the clip called `name` and restart it. Returns `false` (and
+    /// keeps playing the current clip) if there is no such clip.
+    pub fn play(&mut self, name: &str) -> bool {
+        match self.clips.iter().position(|c| c.name == name) {
+            Some(i) => {
+                self.current_clip = i;
+                self.time = 0.0;
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 #[cfg(feature = "animation")]
@@ -48,8 +98,11 @@ impl Default for SkeletalMeshComponent {
     fn default() -> Self {
         Self {
             skeletal: animation::SkeletalMesh::new(),
-            bone_animations: Vec::new(),
+            clips: Vec::new(),
+            current_clip: 0,
             time: 0.0,
+            auto_cycle: false,
+            bone_offset: 0,
         }
     }
 }
@@ -122,6 +175,11 @@ pub struct MeshRef {
     pub metallic: f32,
     pub roughness: f32,
     pub base_color_texture: Option<u64>,
+    /// Shader material mode (`rend3::gltf_loader::MaterialBlend::shader_mode`).
+    pub material_mode: u32,
+    /// First bone of the skeleton that skins this mesh, in the shared bone
+    /// buffer. Ignored for meshes without bone weights.
+    pub bone_offset: u32,
 }
 
 impl Default for MeshRef {
@@ -132,6 +190,8 @@ impl Default for MeshRef {
             metallic: 0.0,
             roughness: 0.5,
             base_color_texture: None,
+            material_mode: 0,
+            bone_offset: 0,
         }
     }
 }
@@ -166,6 +226,8 @@ ecs_core::impl_stable_hash!(MeshRef {
     metallic,
     roughness,
     base_color_texture,
+    material_mode,
+    bone_offset,
 });
 
 impl StableHash for Camera {
@@ -217,10 +279,13 @@ impl StableHash for AnimatorComponent {
 impl StableHash for SkeletalMeshComponent {
     fn stable_hash(&self, h: &mut StableHasher) {
         self.time.stable_hash(h);
+        self.current_clip.stable_hash(h);
+        self.auto_cycle.stable_hash(h);
+        self.bone_offset.stable_hash(h);
         self.skeletal.bone_count.stable_hash(h);
-        self.bone_animations
+        self.clips
             .iter()
-            .map(|a| a.as_ref().map(|a| a.duration))
+            .map(|c| (c.name.as_str(), c.duration, c.looping))
             .collect::<Vec<_>>()
             .stable_hash(h);
     }

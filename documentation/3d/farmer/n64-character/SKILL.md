@@ -1,0 +1,315 @@
+---
+name: n64-character
+description: Create a low-poly N64-style humanoid game character (Sculta model, vertex colors, pixel-art face texture, shared base skeleton, keyframed animations) and export it as an animated .glb for the engine.
+---
+
+# N64-style character pipeline
+
+You build game characters that look like Nintendo 64 characters: chunky low-poly
+shapes, flat vertex colors with soft baked shading, one tiny blurry face texture,
+segmented limbs, and simple keyframed animation. Every character shares one
+humanoid skeleton, so every animation clip works on every character.
+
+Pipeline (all CPU, no GPU or ML models needed):
+
+```
+brief -> Sculta script -> parts .glb -> face texture -> assemble.py (skin + UVs)
+      -> animate.py (clips) -> validate + contact sheet -> final .glb
+```
+
+Everything lives in this skill folder:
+
+| Path | What it is |
+|---|---|
+| `skeleton.json` | The base skeleton: 16 bone names and parents. Never rename or reparent. |
+| `scripts/assemble.py` | Sculta parts .glb + textures -> one rigidly skinned .glb |
+| `scripts/make_texture.py` | Text pixel grid (JSON) -> small RGBA PNG |
+| `scripts/animate.py` | Pose-keyframe JSON clips -> glTF animations |
+| `scripts/contact_sheet.py` | CPU renderer: views x frames grid PNG for checking your work |
+| `scripts/validate.js` | Khronos glTF validator |
+| `animations/` | Shared clips (`idle.json`, `walk.json`). Add new clips here. |
+| `examples/` | Worked characters: `explorer.*` (basic) and `farmer/` (straw hat, plaid tiled shirt, held machete) |
+
+Start every new character by reading `examples/explorer.sculta`,
+`examples/face.json` and `examples/farmer/` (hats, tiled cloth, held props);
+copy and change them rather than writing from scratch.
+
+## Setup (once per machine)
+
+- Python 3.9+ with `numpy` and `Pillow`.
+- Sculta: `npx -y sculta-3d ...` works with no install. For speed and offline use,
+  build the native binary (`git clone https://github.com/wrong-nebula/sculta && cargo build --release`)
+  and use `sculta ...` instead of `npx -y sculta-3d ...`. Commands below use `sculta`.
+- Validator: `cd scripts && npm install gltf-validator`.
+- Run `sculta spec` once per session and `sculta spec uv` / `sculta spec scene`
+  when needed. Never guess Sculta syntax; the spec is the source of truth.
+  Note: Sculta has no `x[0]` indexing. Pass whole tuples (`color=SKIN`).
+
+## Conventions (must follow exactly)
+
+**Sculta space:** Z is up, units are metres, the character faces **-Y**, and the
+character's **left is +X**. Sculta converts to glTF on export (glTF: +Y up,
+faces +Z, left is +X). The engine sees standard glTF.
+
+**One part per bone.** Name each Sculta part after its bone in `skeleton.json`.
+Extra pieces that move with a bone are named `<bone>__<piece>`
+(`head__nose`, `head__hair`, `spine__belt`, `hand_l__sword`).
+Parts are separate meshes that may overlap. Do not union them.
+
+**The pivot is the joint.** End every part with `| pivot((x, y, z))` set to
+where that bone rotates. Every `<bone>__piece` uses the same pivot as its bone.
+assemble.py reads joint positions from the pivots of the parts named exactly
+like a bone. `root` is always at the origin on the ground.
+
+Joint positions in the example (chibi, about 1 m tall). Scale them for other
+body types, but keep the same layout:
+
+| Bone | Parent | Joint (x, y, z) in Sculta | Part shape in the example |
+|---|---|---|---|
+| root | - | (0, 0, 0) | (no part) |
+| hips | root | (0, 0, 0.40) | box |
+| spine | hips | (0, 0, 0.44) | box, bevelled vertical edges |
+| head | spine | (0, 0, 0.66) neck | sphere r 0.17, centre z 0.84 |
+| upperarm_l / _r | spine | (+/-0.165, 0, 0.64) shoulder | box, hanging down |
+| forearm_l / _r | upperarm | (+/-0.165, 0, 0.515) elbow | box |
+| hand_l / _r | forearm | (+/-0.165, 0, 0.41) wrist | icosphere subdiv 0 (mitt) |
+| thigh_l / _r | hips | (+/-0.07, 0, 0.38) hip | box |
+| shin_l / _r | thigh | (+/-0.07, 0, 0.22) knee | box |
+| foot_l / _r | shin | (+/-0.07, 0, 0.06) ankle | bevelled box, toes toward -Y |
+
+Rest pose: standing straight, arms hanging down at the sides (not a T-pose),
+feet flat on z = 0. All clips assume this pose.
+
+## N64 style rules
+
+- **Triangles:** 300-800 for the whole character (assemble.py warns above 800).
+  Use low `segs`/`rings`/`subdiv`: head `sphere(segs=10, rings=8)`, hands and
+  nose `icosphere(subdiv=0)`, limbs plain boxes.
+- **Proportions:** big head (25-35% of height), chunky mitt hands with no
+  fingers, wedge or box feet, simple blocky limbs. Readability beats detail.
+- **Color:** 5-8 flat colors per character, chosen to read from far away.
+  Color every part with `vcolor(color=C, sun=SUN, ambient=0.5)` using the shared
+  `SUN = (0.3, -0.6, 1.0)` so all characters get the same baked light.
+  Use `| flat()` on boxes and `| smooth(60-80)` on rounded parts.
+- **Textures:** only where color can't do the job: one face texture per
+  character, at most 2-3 small decals (emblem, belt buckle), and at most one or
+  two tiled cloth patterns (plaid, denim, straw weave). 32x32 (max 64x64),
+  power of two, 16 colors or fewer, 1-pixel transparent border.
+- **Depth tricks:** separate small meshes for nose, ears and hair, instead of
+  painting them.
+- Design **original** characters. Don't copy existing game characters' looks,
+  logos or emblems.
+
+## Step 1: Brief
+
+Before modelling, write a short brief in the character's folder (`brief.md`):
+role, silhouette idea, palette (name -> RGB, 5-8 entries), which parts carry
+which color, what is on the face texture, height. Keep it to about 10 lines.
+
+## Step 2: Model in Sculta
+
+Create `characters/<name>/<name>.sculta`, starting from `examples/explorer.sculta`.
+
+1. Define palette tuples and `SUN` at the top.
+2. One line per part: primitive -> optional `bevel`/`cut` -> `flat()`/`smooth()`
+   -> `vcolor(...)` -> `pivot(...)`. Put `decal_anchor` on the part that gets the
+   face texture (see step 3).
+3. Hair, hats and helmets: a sphere or box with `cut(box(...), at=...)` to open
+   the face area. Use the head's pivot (`head__hair`).
+4. Export and render:
+
+```bash
+sculta eval --scene --out <name>_parts.glb --render <name>_parts.png <name>.sculta
+```
+
+   `--scene` is required, otherwise only the last part is exported. The command
+   must print `OK` and every part must show `WT=ok NM=0`. The PNG shows the front
+   (F), right (R), top (T) and iso views. Look at it: check proportions, color
+   balance, and that feet sit on the ground with nothing floating or missing.
+   Fix and re-run until it reads well.
+
+## Step 3: Face texture (and other decals)
+
+The face is a planar projection. In Sculta, add to the head part:
+
+```
+| decal_anchor("face", size=(W, H, 0.1), at=(0, -R, Zc), normal=(0, -1, 0), up=(0, 0, 1))
+```
+
+`R` is the head radius (the frame touches the front of the head), `Zc` is the
+vertical centre of the face, and `W x H` is the area the texture covers
+(example: 0.24 x 0.20 on a 0.17-radius head). Triangles that face away from the
+frame get no texture, so the back of the head stays plain vertex color.
+
+Write the pixels as a JSON grid (copy `examples/face.json`):
+
+- Row 0 is the top of the frame. The image is seen as if looking at the
+  character, so the character's left eye is on the **right** side of the grid.
+- `.` = transparent: the vertex color shows through. Keep a 1-pixel transparent border.
+- Map row/column to model space: `z = Zc + H/2 - (row + 0.5) * H / rows`,
+  `x = -W/2 + (col + 0.5) * W / cols`. Use this to keep eyes and mouth clear of
+  the nose mesh. In the example the nose covers rows 15-22, so the mouth sits at rows 25-27.
+- N64 faces are bold: big eyes (5x7 pixels or more on a 32-pixel grid), a pupil
+  of 2-3 dark pixels, a 1-2 pixel brow, and a simple mouth. No antialiasing or
+  gradients; the bilinear filter softens them for you.
+
+```bash
+python3 scripts/make_texture.py face.json --out face.png --preview face_preview.png
+```
+
+Other decals work the same way: add another `decal_anchor("emblem", ...)` on
+another part and pass another `--decal`. Limit: one textured decal per part.
+
+### Tiled cloth textures (plaid, denim, stripes)
+
+For a pattern that covers a whole part, use a small repeating tile instead of a
+decal:
+
+1. In Sculta, color those parts white so only the baked shading remains:
+   `vcolor(color=(1, 1, 1), sun=SUN, ambient=0.5)`.
+2. Write the tile as a JSON grid with no `.` pixels. It must repeat seamlessly
+   (the left edge continues from the right edge, the top from the bottom).
+   Build it with `make_texture.py plaid.json --tile --out plaid.png --preview plaid_preview.png`;
+   the preview shows 3x3 repeats so you can check the seams.
+3. Pass `--tile <part>=plaid.png:<metres per repeat>` to assemble.py once per
+   part (0.10-0.15 m reads well at this scale). The texture is box-mapped and
+   **multiplied** by the vertex color.
+
+Solid-colored trim (collars, cuffs, pockets) stays as separate vertex-colored
+`<bone>__piece` parts. A part can have a decal or a tile, not both.
+
+### Hats and held props
+
+- Hats are `head__*` pieces with the head's pivot: a flat `cyl` brim, a `cone` or
+  `cyl` crown, and a slightly larger `cyl` band. In Sculta, `cyl`/`cone` `at=` is
+  the **centre**, not the base.
+- Hair under a hat is a `head__hair` sphere cut open at the face.
+- A held item is a `hand_r__*` (or `hand_l__*`) piece with the hand's pivot, so
+  it follows every animation. Flat blades and tools: write the side profile as
+  `extrude2d([(down, forward), ...], -t, t) | rot(0, 90, 0) | move(hand position)`.
+  After `rot(0, 90, 0)`, the profile's first coordinate points down and its
+  second points along -Y (forward). Rotate the profile points beforehand to tilt
+  the item. See `examples/farmer/farmer.sculta` (machete tilted 30 degrees down).
+- Check held items in the walk/run contact sheets: they must not pass through the legs.
+
+## Step 4: Assemble
+
+```bash
+python3 scripts/assemble.py --in <name>_parts.glb --skeleton skeleton.json \
+    --decal face=face.png [--tile spine=plaid.png:0.12 ...] --out <name>_rigged.glb
+```
+
+This merges all parts into one mesh with rigid skinning (every vertex is 100%
+on its part's bone), builds the bone hierarchy from the pivots, adds planar UVs
+for decals, and embeds the textures. It prints a JSON report. Fix every warning
+(triangle budget, texture size or border). It stops with an error if a part
+name doesn't map to a bone or a bone has no part.
+
+## Step 5: Animations
+
+Clips live in `animations/*.json` and are shared by all characters. Reuse
+existing clips first. Write a new clip only when needed, and keep it generic,
+because it will run on every character.
+
+```bash
+python3 scripts/animate.py --in <name>_rigged.glb \
+    --anim animations/idle.json --anim animations/walk.json --out <name>.glb
+```
+
+Clip format: see the docstring at the top of `scripts/animate.py` and the two
+examples. The essentials:
+
+- `keys` hold key poses: `"rot": {bone: [x, y, z] degrees}`,
+  `"move": {bone: [x, y, z] metres}` (offset from rest).
+- Each key's `"ease"` shapes the segment that starts at it: `inout` (default),
+  `in`, `out`, `linear`, `hold`.
+- `{"t": 0.5, "mirror": 0}` copies key 0 with left and right swapped. Author
+  half a walk or run cycle and mirror it.
+- `"loop": true` closes the loop exactly. Put travel on `root`, keyed at `t=0`
+  and `t=duration`. You then get both `walk` (root motion) and `walk_inplace`.
+  Put vertical bob on `hips`, never on `root`.
+
+Rotation axes are the same for every bone (bones have no rest rotation):
+
+| Axis | Positive rotation does |
+|---|---|
+| X | hanging limbs swing **backward** (-X = forward); spine/head bend **forward**; shin + = knee bends naturally; forearm - = elbow bends naturally; foot + = toes down |
+| Y | turn toward the character's **left** |
+| Z | left arm raises **outward** (right arm uses -Z); spine leans to the character's **right** |
+
+Animation craft for this style:
+
+- Think in key poses first (contact, passing, extreme, anticipation, follow-through),
+  then timing. 2-5 keys per second is plenty. N64 motion is snappy, not floaty.
+- Exaggerate: 20-35 degree limb swings, clear silhouettes, a hip bob of 1-2 cm.
+- Respect joint limits: knees and elbows bend one way only (shin +X, forearm -X), 0-120 degrees.
+- Feet must not slide or sink while planted. Check the side view across frames.
+- Typical clip set: idle (2 s loop), walk (1 s loop), run (0.6 s loop),
+  jump (start, loop, land), attack (0.5 s), hit (0.3 s), death (1 s, no loop).
+
+## Step 6: Verify (always, before handing anything over)
+
+```bash
+node scripts/validate.js <name>.glb                       # must be 0 errors
+python3 scripts/contact_sheet.py <name>.glb --out rest.png --views front,side,back,iso
+python3 scripts/contact_sheet.py <name>.glb --anim walk --frames 8 --out walk.png
+```
+
+**Look at every sheet** (open the PNG) and check:
+
+- [ ] Face texture sits correctly: eyes level, not hidden by the nose or hair,
+      nothing on the back of the head.
+- [ ] Colors match the brief; no part left white or default-colored.
+- [ ] No gaps or cracks at the joints in any frame (overlap the parts more if needed).
+- [ ] Each clip reads clearly from front and side; limbs don't pass through
+      the body; feet are planted; first and last frames match for loops.
+- [ ] assemble.py reported no warnings; triangle count is within budget.
+
+If something is off, fix the source (`.sculta`, face JSON or clip JSON) and
+re-run the chain. Never hand-edit a .glb.
+
+## Engine contract
+
+The final `<name>.glb` contains:
+
+- One mesh node `body` with skin `base_humanoid` (16 joints, the same order for
+  every character) and up to 4 joint influences per vertex (here always 1, weight 1.0).
+- `COLOR_0` (float RGBA, **linear**, as the glTF spec requires) on every vertex.
+  Render to an sRGB target, or convert.
+- Material `vertex_color` (no texture).
+- `decal_<name>` materials: `baseColorTexture`, sampler LINEAR/LINEAR (no mipmaps),
+  CLAMP_TO_EDGE, `extras.n64.blend = "decal_over_vertex_color"`. Transparent
+  texels are stored as white, so plain glTF viewers still look right.
+- `tile_<n>` materials: `baseColorTexture`, sampler LINEAR/LINEAR, REPEAT,
+  `extras.n64.blend = "multiply"` (standard glTF behaviour: texture x COLOR_0).
+- Animations: LINEAR samplers baked at 30 fps. `extras.loop` and
+  `extras.root_motion` are set on each clip.
+
+Fragment shading the engine should use (this matches contact_sheet.py):
+
+```glsl
+vec4 t   = texture(tex, uv);                 // decal_* and tile_* materials only
+vec3 c   = (blend == DECAL) ? mix(vColor.rgb, t.rgb, t.a)   // decal over vertex color
+         : (blend == MULTIPLY) ? vColor.rgb * t.rgb         // tiled cloth
+         : vColor.rgb;                                       // plain vertex color
+float l  = 0.55 + 0.45 * max(dot(n, L), 0.0); // keep it soft: shading is already baked
+outColor = vec4(c * l, 1.0);
+```
+
+Compute lighting per vertex (Gouraud) for the authentic look. Optional extras:
+3-point N64 filtering, 16-bit color with dithering, 320x240 render target.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `expected ')', got '['` from Sculta | No indexing. Pass tuples whole. |
+| Only one part in the .glb | Add `--scene` to `sculta eval`. |
+| `part 'x' does not map to a bone` | Rename the part to a bone name or `<bone>__piece`. |
+| Face is mirrored or upside down | The grid is the front view: character's left = grid right, row 0 = top. |
+| Face too small or too high | Change `size` and `at` of `decal_anchor`, then re-export. |
+| A limb rotates around the wrong point | That part's `pivot` is wrong. It must be the joint, not the part centre. |
+| Clip looks fine on one character and broken on another | Joint positions differ too much. Keep proportions close to the table above, or scale the move offsets. |
+| Colors look dark in a custom viewer | COLOR_0 is linear. Convert to sRGB on output. |
+| Hat floats or sinks into the head | `cyl`/`cone` are centred on `at`. Put the centre at base + height/2. |
+| Plaid shows seams | The tile isn't seamless. Check the 3x3 preview; edges must continue across. |

@@ -1,0 +1,617 @@
+{
+ "name": "jump",
+ "fps": 30,
+ "duration": 1.15,
+ "loop": false,
+ "comment": "Prompt: 'make the character jump'. Standing jump in place, vertical motion on hips (engine physics can replace it). Keys: rest 0 -> crouch 0.2 -> takeoff 0.32 -> apex (legs tucked) 0.5 -> reach for ground 0.66 -> contact 0.73 -> absorb 0.82 -> rest 1.15. Leg angles keep feet flat: thigh + shin + foot = 0 while on the ground.",
+ "keys": [
+  {
+   "t": 0.0,
+   "rot": {
+    "spine": [
+     0,
+     0,
+     0
+    ],
+    "head": [
+     0,
+     0,
+     0
+    ],
+    "upperarm_l": [
+     0,
+     0,
+     0
+    ],
+    "upperarm_r": [
+     0,
+     0,
+     0
+    ],
+    "forearm_l": [
+     0,
+     0,
+     0
+    ],
+    "forearm_r": [
+     0,
+     0,
+     0
+    ],
+    "thigh_l": [
+     0,
+     0,
+     0
+    ],
+    "shin_l": [
+     0,
+     0,
+     0
+    ],
+    "foot_l": [
+     0,
+     0,
+     0
+    ],
+    "thigh_r": [
+     0,
+     0,
+     0
+    ],
+    "shin_r": [
+     0,
+     0,
+     0
+    ],
+    "foot_r": [
+     0,
+     0,
+     0
+    ]
+   },
+   "move": {
+    "hips": [
+     0,
+     0,
+     0
+    ]
+   },
+   "ease": "inout"
+  },
+  {
+   "t": 0.2,
+   "comment": "anticipation: deep crouch, arms swing back, look up",
+   "rot": {
+    "spine": [
+     22,
+     0,
+     0
+    ],
+    "head": [
+     -14,
+     0,
+     0
+    ],
+    "upperarm_l": [
+     35,
+     0,
+     6
+    ],
+    "upperarm_r": [
+     35,
+     0,
+     -6
+    ],
+    "forearm_l": [
+     -15,
+     0,
+     0
+    ],
+    "forearm_r": [
+     -15,
+     0,
+     0
+    ],
+    "thigh_l": [
+     -45,
+     0,
+     0
+    ],
+    "shin_l": [
+     80,
+     0,
+     0
+    ],
+    "foot_l": [
+     -35,
+     0,
+     0
+    ],
+    "thigh_r": [
+     -45,
+     0,
+     0
+    ],
+    "shin_r": [
+     80,
+     0,
+     0
+    ],
+    "foot_r": [
+     -35,
+     0,
+     0
+    ]
+   },
+   "move": {
+    "hips": [
+     0,
+     -0.076,
+     -0.02
+    ]
+   },
+   "ease": "in"
+  },
+  {
+   "t": 0.32,
+   "comment": "takeoff: legs fully extend, toes point down, arms throw up",
+   "rot": {
+    "spine": [
+     -6,
+     0,
+     0
+    ],
+    "head": [
+     -6,
+     0,
+     0
+    ],
+    "upperarm_l": [
+     -108,
+     0,
+     10
+    ],
+    "upperarm_r": [
+     -108,
+     0,
+     -10
+    ],
+    "forearm_l": [
+     -15,
+     0,
+     0
+    ],
+    "forearm_r": [
+     -15,
+     0,
+     0
+    ],
+    "thigh_l": [
+     4,
+     0,
+     0
+    ],
+    "shin_l": [
+     0,
+     0,
+     0
+    ],
+    "foot_l": [
+     30,
+     0,
+     0
+    ],
+    "thigh_r": [
+     4,
+     0,
+     0
+    ],
+    "shin_r": [
+     0,
+     0,
+     0
+    ],
+    "foot_r": [
+     30,
+     0,
+     0
+    ]
+   },
+   "move": {
+    "hips": [
+     0,
+     0.06,
+     0
+    ]
+   },
+   "ease": "out"
+  },
+  {
+   "t": 0.5,
+   "comment": "apex: legs tucked, arms open",
+   "rot": {
+    "spine": [
+     8,
+     0,
+     0
+    ],
+    "head": [
+     0,
+     0,
+     0
+    ],
+    "upperarm_l": [
+     -125,
+     0,
+     -40
+    ],
+    "upperarm_r": [
+     -125,
+     0,
+     40
+    ],
+    "forearm_l": [
+     -25,
+     0,
+     0
+    ],
+    "forearm_r": [
+     -25,
+     0,
+     0
+    ],
+    "thigh_l": [
+     -50,
+     0,
+     0
+    ],
+    "shin_l": [
+     75,
+     0,
+     0
+    ],
+    "foot_l": [
+     10,
+     0,
+     0
+    ],
+    "thigh_r": [
+     -50,
+     0,
+     0
+    ],
+    "shin_r": [
+     75,
+     0,
+     0
+    ],
+    "foot_r": [
+     10,
+     0,
+     0
+    ]
+   },
+   "move": {
+    "hips": [
+     0,
+     0.3,
+     0
+    ]
+   },
+   "ease": "in"
+  },
+  {
+   "t": 0.66,
+   "comment": "falling: legs reach for the ground, arms out for balance",
+   "rot": {
+    "spine": [
+     4,
+     0,
+     0
+    ],
+    "head": [
+     6,
+     0,
+     0
+    ],
+    "upperarm_l": [
+     -50,
+     0,
+     35
+    ],
+    "upperarm_r": [
+     -50,
+     0,
+     -35
+    ],
+    "forearm_l": [
+     -20,
+     0,
+     0
+    ],
+    "forearm_r": [
+     -20,
+     0,
+     0
+    ],
+    "thigh_l": [
+     -15,
+     0,
+     0
+    ],
+    "shin_l": [
+     20,
+     0,
+     0
+    ],
+    "foot_l": [
+     5,
+     0,
+     0
+    ],
+    "thigh_r": [
+     -15,
+     0,
+     0
+    ],
+    "shin_r": [
+     20,
+     0,
+     0
+    ],
+    "foot_r": [
+     5,
+     0,
+     0
+    ]
+   },
+   "move": {
+    "hips": [
+     0,
+     0.1,
+     0
+    ]
+   },
+   "ease": "linear"
+  },
+  {
+   "t": 0.73,
+   "comment": "contact: feet touch the ground",
+   "rot": {
+    "spine": [
+     8,
+     0,
+     0
+    ],
+    "head": [
+     6,
+     0,
+     0
+    ],
+    "upperarm_l": [
+     -35,
+     0,
+     35
+    ],
+    "upperarm_r": [
+     -35,
+     0,
+     -35
+    ],
+    "forearm_l": [
+     -20,
+     0,
+     0
+    ],
+    "forearm_r": [
+     -20,
+     0,
+     0
+    ],
+    "thigh_l": [
+     -12,
+     0,
+     0
+    ],
+    "shin_l": [
+     14,
+     0,
+     0
+    ],
+    "foot_l": [
+     -2,
+     0,
+     0
+    ],
+    "thigh_r": [
+     -12,
+     0,
+     0
+    ],
+    "shin_r": [
+     14,
+     0,
+     0
+    ],
+    "foot_r": [
+     -2,
+     0,
+     0
+    ]
+   },
+   "move": {
+    "hips": [
+     0,
+     -0.004,
+     0
+    ]
+   },
+   "ease": "out"
+  },
+  {
+   "t": 0.82,
+   "comment": "absorb: crouch on landing, arms forward and out",
+   "rot": {
+    "spine": [
+     20,
+     0,
+     0
+    ],
+    "head": [
+     10,
+     0,
+     0
+    ],
+    "upperarm_l": [
+     -30,
+     0,
+     25
+    ],
+    "upperarm_r": [
+     -30,
+     0,
+     -25
+    ],
+    "forearm_l": [
+     -25,
+     0,
+     0
+    ],
+    "forearm_r": [
+     -25,
+     0,
+     0
+    ],
+    "thigh_l": [
+     -42,
+     0,
+     0
+    ],
+    "shin_l": [
+     75,
+     0,
+     0
+    ],
+    "foot_l": [
+     -33,
+     0,
+     0
+    ],
+    "thigh_r": [
+     -42,
+     0,
+     0
+    ],
+    "shin_r": [
+     75,
+     0,
+     0
+    ],
+    "foot_r": [
+     -33,
+     0,
+     0
+    ]
+   },
+   "move": {
+    "hips": [
+     0,
+     -0.067,
+     -0.02
+    ]
+   },
+   "ease": "inout"
+  },
+  {
+   "t": 1.15,
+   "comment": "recover to rest",
+   "rot": {
+    "spine": [
+     0,
+     0,
+     0
+    ],
+    "head": [
+     0,
+     0,
+     0
+    ],
+    "upperarm_l": [
+     0,
+     0,
+     0
+    ],
+    "upperarm_r": [
+     0,
+     0,
+     0
+    ],
+    "forearm_l": [
+     0,
+     0,
+     0
+    ],
+    "forearm_r": [
+     0,
+     0,
+     0
+    ],
+    "thigh_l": [
+     0,
+     0,
+     0
+    ],
+    "shin_l": [
+     0,
+     0,
+     0
+    ],
+    "foot_l": [
+     0,
+     0,
+     0
+    ],
+    "thigh_r": [
+     0,
+     0,
+     0
+    ],
+    "shin_r": [
+     0,
+     0,
+     0
+    ],
+    "foot_r": [
+     0,
+     0,
+     0
+    ]
+   },
+   "move": {
+    "hips": [
+     0,
+     0,
+     0
+    ]
+   }
+  }
+ ],
+ "events": [
+  {
+   "t": 0.32,
+   "name": "takeoff"
+  },
+  {
+   "t": 0.5,
+   "name": "apex"
+  },
+  {
+   "t": 0.73,
+   "name": "land"
+  },
+  {
+   "t": 0.82,
+   "name": "cancel_window"
+  }
+ ]
+}

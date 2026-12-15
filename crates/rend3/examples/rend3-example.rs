@@ -64,6 +64,7 @@ impl ApplicationHandler for App {
                         metallic: 0.0,
                         roughness: 0.5,
                         base_color_texture: None,
+                        ..Default::default()
                     });
 
                     let camera = CameraParams {

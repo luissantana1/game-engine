@@ -135,6 +135,8 @@ pub fn world_to_renderables_system(
                 metallic: mesh_ref.metallic,
                 roughness: mesh_ref.roughness,
                 base_color_texture: mesh_ref.base_color_texture,
+                material_mode: mesh_ref.material_mode,
+                bone_offset: mesh_ref.bone_offset,
             })
         })
         .collect();
@@ -188,125 +190,73 @@ pub fn animation_system(world: &mut World, dt: f32) -> u64 {
     for id in skeletal_ids {
         if let Some(comp) = world.get_mut::<SkeletalMeshComponent>(id) {
             comp.time += dt;
+            if comp.auto_cycle && !comp.clips.is_empty() {
+                let clip = &comp.clips[comp.current_clip.min(comp.clips.len() - 1)];
+                if comp.time >= auto_cycle_show_time(clip) {
+                    comp.current_clip = (comp.current_clip + 1) % comp.clips.len();
+                    comp.time = 0.0;
+                }
+            }
         }
     }
     count
 }
 
-/// Phase 5 (skeletal): per-frame system that evaluates bone
-/// matrices for entities with a `SkeletalMeshComponent` and
-/// returns the matrices to be uploaded to the GPU SSBO.
-///
-/// The current implementation uses one global bone SSBO, so this
-/// function evaluates only the FIRST skeletal mesh entity it finds.
-/// A future enhancement would track per-mesh SSBOs.
-///
-/// Returns the bone matrices to upload, or an empty Vec if no
-/// skeletal mesh entity exists.
+/// How long the demo shows a clip before moving to the next: looping clips
+/// play at least twice (and for 3 s), one-shot clips play once and hold
+/// their last pose for half a second.
 #[cfg(feature = "animation")]
-/// Pass `dt = 0.0` from the render loop: playback time is advanced by
+fn auto_cycle_show_time(clip: &crate::components::SkeletalClip) -> f32 {
+    if clip.looping {
+        (clip.duration * 2.0).max(3.0)
+    } else {
+        clip.duration + 0.5
+    }
+}
+
+/// Phase 5 (skeletal): evaluates the bone matrices of every entity with a
+/// `SkeletalMeshComponent`, for upload to the renderer's bone buffer.
+///
+/// Returns `(bone_offset, matrices)` per skeleton, in entity order. Pass
+/// `dt = 0.0` from the render loop: playback time is advanced by
 /// [`animation_system`] on each fixed simulation step.
-pub fn bone_matrices_system(world: &mut World, dt: f32) -> Vec<cgmath::Matrix4<f32>> {
+#[cfg(feature = "animation")]
+pub fn bone_matrices_system(world: &mut World, dt: f32) -> Vec<(u32, Vec<cgmath::Matrix4<f32>>)> {
     use animation::Animation;
 
-    let id = match world.query::<SkeletalMeshComponent>().next() {
-        Some((id, _)) => id,
-        None => return Vec::new(),
-    };
+    let mut ids: Vec<_> = world
+        .query::<SkeletalMeshComponent>()
+        .map(|(id, _)| id)
+        .collect();
+    ids.sort_unstable();
 
-    let (animations, times, mesh): (Vec<Animation>, Vec<f32>, animation::SkeletalMesh) = {
+    let rest = Animation::default();
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
         let Some(comp) = world.get_mut::<SkeletalMeshComponent>(id) else {
-            return Vec::new();
+            continue;
         };
         comp.time += dt;
         let bone_count = comp.skeletal.bone_count as usize;
-        // Use per-bone animations where provided, identity elsewhere.
-        // Wrap time so animations loop continuously.
-        let animations: Vec<Animation> = (0..bone_count)
-            .map(|i| {
-                comp.bone_animations
-                    .get(i)
-                    .and_then(|a| a.clone())
-                    .unwrap_or_default()
-            })
-            .collect();
-        // Loop every bone on the whole clip's length. Wrapping per bone would
-        // desync bones whose tracks are shorter than the clip (and single-key
-        // tracks have a duration of 0).
-        let clip_duration = animations.iter().map(|a| a.duration).fold(0.0f32, f32::max);
-        let clip_time = if clip_duration > 0.0 {
-            comp.time.rem_euclid(clip_duration)
-        } else {
-            0.0
+        // Every bone samples the clip at the same time; bones the clip does
+        // not animate keep their rest pose.
+        let (anims, t): (Vec<&Animation>, f32) = match comp.current() {
+            Some(clip) => (
+                (0..bone_count)
+                    .map(|i| clip.bones.get(i).and_then(Option::as_ref).unwrap_or(&rest))
+                    .collect(),
+                clip.sample_time(comp.time),
+            ),
+            None => (vec![&rest; bone_count], 0.0),
         };
-        let times = vec![clip_time; animations.len()];
-        (animations, times, comp.skeletal.clone())
-    };
-
-    let anim_refs: Vec<&Animation> = animations.iter().collect();
-    let result = mesh
-        .evaluate_bone_transforms(&anim_refs, &times)
-        .unwrap_or_default();
-
-    // Diagnostic: log bone matrix AABB so we can see if `world * IBM`
-    // is producing identity (rest pose, expected) or a wrong scale
-    // (if the IBM scale mismatch is present).
-    if !result.is_empty() {
-        let mut x_min = f32::MAX;
-        let mut x_max = f32::MIN;
-        let mut y_min = f32::MAX;
-        let mut y_max = f32::MIN;
-        let mut z_min = f32::MAX;
-        let mut z_max = f32::MIN;
-        for m in &result {
-            let t = m.w;
-            x_min = x_min.min(t.x);
-            x_max = x_max.max(t.x);
-            y_min = y_min.min(t.y);
-            y_max = y_max.max(t.y);
-            z_min = z_min.min(t.z);
-            z_max = z_max.max(t.z);
-        }
-        tracing::info!(
-            "BONE-MATRIX AABB: x=[{:.3},{:.3}] y=[{:.3},{:.3}] z=[{:.3},{:.3}] ({} bones)",
-            x_min,
-            x_max,
-            y_min,
-            y_max,
-            z_min,
-            z_max,
-            result.len(),
-        );
+        let times = vec![t; bone_count];
+        let matrices = comp
+            .skeletal
+            .evaluate_bone_transforms(&anims, &times)
+            .unwrap_or_default();
+        out.push((comp.bone_offset, matrices));
     }
-
-    // Diagnostic: log animation state for first animated bone.
-    let mut found_animated = false;
-    for (i, anim) in animations.iter().enumerate() {
-        if !anim.is_empty() {
-            let has_rot = !anim.rotation_keys.is_empty();
-            let has_pos = !anim.position_keys.is_empty();
-            let rk = anim.rotation_keys.first().map(|k| (k.time,));
-            tracing::info!(
-                "SYS-DIAG bone[{}]: time={:.4}s duration={:.3}s rot_keys={} pos_keys={} \
-                rot_count={} pos_count={} first_rot_time={:?}",
-                i,
-                times[i],
-                anim.duration,
-                has_rot,
-                has_pos,
-                anim.rotation_keys.len(),
-                anim.position_keys.len(),
-                rk,
-            );
-            found_animated = true;
-            break;
-        }
-    }
-    if !found_animated {
-        tracing::info!("SYS-DIAG: ALL bones have EMPTY animations");
-    }
-
-    result
+    out
 }
 
 /// Decompose a TRS model matrix back into `Transform { position, rotation,
@@ -638,5 +588,100 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(feature = "animation")]
+    fn one_bone_skeleton(
+        offset: u32,
+        clips: Vec<crate::components::SkeletalClip>,
+    ) -> SkeletalMeshComponent {
+        let mut mesh = animation::SkeletalMesh::new();
+        let _ = mesh.add_bone_with_parent(
+            <cgmath::Matrix4<f32> as cgmath::SquareMatrix>::identity(),
+            None,
+        );
+        SkeletalMeshComponent {
+            skeletal: mesh,
+            clips,
+            bone_offset: offset,
+            ..Default::default()
+        }
+    }
+
+    #[cfg(feature = "animation")]
+    fn clip(name: &str, duration: f32, looping: bool) -> crate::components::SkeletalClip {
+        let mut a = animation::Animation::new(duration);
+        a.add_position_key(0.0, cgmath::Vector3::new(0.0, 0.0, 0.0));
+        a.add_position_key(duration, cgmath::Vector3::new(1.0, 0.0, 0.0));
+        crate::components::SkeletalClip {
+            name: name.into(),
+            bones: vec![Some(a)],
+            duration,
+            looping,
+        }
+    }
+
+    // Two characters on screen: each skeleton is evaluated and keeps its own
+    // offset in the shared bone buffer (only the first one used to be).
+    #[cfg(feature = "animation")]
+    #[test]
+    fn bone_matrices_for_every_skeleton() {
+        let mut world = World::new();
+        let a = world.spawn(());
+        world.add_component(a, one_bone_skeleton(0, vec![clip("idle", 1.0, true)]));
+        let b = world.spawn(());
+        world.add_component(b, one_bone_skeleton(16, vec![clip("idle", 1.0, true)]));
+
+        let out = bone_matrices_system(&mut world, 0.0);
+        let offsets: Vec<u32> = out.iter().map(|(o, _)| *o).collect();
+        assert_eq!(offsets, [0, 16]);
+        assert!(out.iter().all(|(_, m)| m.len() == 1));
+    }
+
+    #[cfg(feature = "animation")]
+    #[test]
+    fn one_shot_clip_holds_last_pose_and_looping_clip_wraps() {
+        let once = clip("chop", 0.8, false);
+        assert_eq!(once.sample_time(5.0), 0.8);
+        let looped = clip("idle", 2.0, true);
+        assert!((looped.sample_time(5.0) - 1.0).abs() < 1e-6);
+    }
+
+    #[cfg(feature = "animation")]
+    #[test]
+    fn auto_cycle_moves_to_next_clip() {
+        let mut world = World::new();
+        let id = world.spawn(());
+        let mut comp =
+            one_bone_skeleton(0, vec![clip("chop", 0.8, false), clip("idle", 2.0, true)]);
+        comp.auto_cycle = true;
+        world.add_component(id, comp);
+
+        // chop (one-shot) is shown for 0.8 s + 0.5 s hold.
+        for _ in 0..60 {
+            animation_system(&mut world, 1.0 / 60.0);
+        }
+        assert_eq!(
+            world.get::<SkeletalMeshComponent>(id).unwrap().current_clip,
+            0
+        );
+        for _ in 0..30 {
+            animation_system(&mut world, 1.0 / 60.0);
+        }
+        let comp = world.get::<SkeletalMeshComponent>(id).unwrap();
+        assert_eq!(comp.current().unwrap().name, "idle");
+        assert!(comp.time < 0.5);
+    }
+
+    #[cfg(feature = "animation")]
+    #[test]
+    fn play_switches_clip_by_name() {
+        let mut comp =
+            one_bone_skeleton(0, vec![clip("idle", 2.0, true), clip("jump", 1.0, false)]);
+        comp.time = 1.5;
+        assert!(comp.play("jump"));
+        assert_eq!((comp.current_clip, comp.time), (1, 0.0));
+        assert!(!comp.play("missing"));
+        assert_eq!(comp.current_clip, 1);
     }
 }

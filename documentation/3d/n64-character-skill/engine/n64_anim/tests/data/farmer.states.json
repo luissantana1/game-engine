@@ -1,0 +1,30 @@
+{
+  "character": "farmer",
+  "glb": "farmer.glb",
+  "skeleton": "base_humanoid",
+  "parameters": {
+    "speed": "float",
+    "attack": "trigger",
+    "jump": "trigger"
+  },
+  "default": "idle",
+  "states": {
+    "idle": {"clip": "idle"},
+    "walk": {"clip": "walk_inplace", "rate_param": "speed", "reference_speed": 0.62, "rate_min": 0.6, "rate_max": 1.8},
+    "chop": {"clip": "chop"},
+    "jump": {"clip": "jump"}
+  },
+  "transitions": [
+    {"from": ["idle", "walk"], "to": "jump", "when": "jump", "blend": 0.06},
+    {"from": ["idle", "walk"], "to": "chop", "when": "attack", "blend": 0.08},
+    {"from": "idle", "to": "walk", "when": "speed > 0.1", "blend": 0.15},
+    {"from": "walk", "to": "idle", "when": "speed <= 0.1", "blend": 0.2},
+
+    {"from": "chop", "to": "chop", "when": "attack", "after_event": "cancel_window", "blend": 0.08},
+    {"from": "chop", "to": "walk", "when": "speed > 0.1", "after_event": "cancel_window", "blend": 0.15},
+    {"from": "chop", "to": "idle", "when": "end", "blend": 0.12},
+
+    {"from": "jump", "to": "walk", "when": "speed > 0.1", "after_event": "cancel_window", "blend": 0.15},
+    {"from": "jump", "to": "idle", "when": "end", "blend": 0.12}
+  ]
+}

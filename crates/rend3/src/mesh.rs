@@ -21,6 +21,8 @@ pub struct Vertex {
     /// Bone weights for skeletal animation (Phase 5).
     /// Defaults to `[0, 0, 0, 0]` for non-skeletal meshes.
     pub weights: [f32; 4],
+    /// Linear vertex colour (glTF `COLOR_0`). White when the mesh has none.
+    pub color: [f32; 4],
 }
 
 impl Vertex {
@@ -34,6 +36,7 @@ impl Vertex {
             tex_coord,
             bone_ids: [0, 0, 0, 0],
             weights: [0.0, 0.0, 0.0, 0.0],
+            color: [1.0, 1.0, 1.0, 1.0],
         }
     }
 
@@ -53,6 +56,7 @@ impl Vertex {
             tex_coord,
             bone_ids,
             weights,
+            color: [1.0, 1.0, 1.0, 1.0],
         }
     }
 }
