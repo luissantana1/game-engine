@@ -30,6 +30,7 @@ The first build compiles all dependencies and takes a few minutes.
 | Rust | Stable, edition 2024 (`rust-toolchain.toml` selects it; install with [rustup](https://rustup.rs)) |
 | GPU | Any GPU with a Vulkan 1.0+ driver |
 | C/C++ compiler | Needed to build Dear ImGui (`imgui-sys`) |
+| SDL3 | Gamepads and audio. Use your system's SDL3 package, or build it from source (see below) |
 
 Shaders are compiled from GLSL/WGSL to SPIR-V at build time by `naga`, so no
 Vulkan SDK or `glslc` is needed.
@@ -38,17 +39,29 @@ Vulkan SDK or `glslc` is needed.
 C/C++ toolchain. For example:
 
 ```bash
-# Debian / Ubuntu
-sudo apt install build-essential libvulkan1 mesa-vulkan-drivers libxkbcommon-dev
+# Debian / Ubuntu (libsdl3-dev needs Ubuntu 25.04+ / Debian 13+)
+sudo apt install build-essential libvulkan1 mesa-vulkan-drivers libxkbcommon-dev libsdl3-dev
 ```
 
 ```bash
 # Arch / CachyOS
-sudo pacman -S base-devel vulkan-icd-loader vulkan-radeon   # or vulkan-intel / nvidia-utils
+sudo pacman -S base-devel vulkan-icd-loader vulkan-radeon sdl3   # or vulkan-intel / nvidia-utils
 ```
 
 Wayland and X11 both work. On Wayland the window appears once the first
 frame is drawn.
+
+**SDL3.** The engine uses SDL3 only for gamepads and audio; the window stays
+on winit. Where there is no SDL3 package (Ubuntu 24.04, Windows, macOS),
+build SDL3 from source and link it statically. This needs
+[CMake](https://cmake.org) and adds a few minutes to the first build:
+
+```bash
+cargo run -p engine-core --features engine-core/sdl-from-source
+```
+
+To build without SDL at all (no gamepads or sound):
+`cargo run -p engine-core --no-default-features --features animation`.
 
 **Windows.** Up-to-date GPU drivers include Vulkan. Install the Visual Studio
 Build Tools ("Desktop development with C++") for the MSVC compiler.
@@ -76,8 +89,22 @@ cargo run -p engine-core -- [OPTIONS]
 | `--auto-exit-after-seconds <N>` | Quit after N seconds (benchmarks, CI smoke runs) |
 
 **Controls.** ↑ / ↓ zoom the camera, ← / → orbit it, F11 toggles full screen.
-W A S D and Space are read as rollback inputs, but nothing in the current
-demo scene uses them yet.
+
+| Game input | Keyboard | Gamepad |
+|---|---|---|
+| Up / down / left / right | W S A D | D-pad or left stick |
+| Attack (`INPUT_FIRE`) | Space | South or west face button (A / X on Xbox) |
+
+Any controller SDL3 knows works (Xbox, PlayStation, Switch Pro and many
+more), and can be plugged in while the engine runs. Keyboard and gamepad
+feed the same rollback input. Nothing in the demo scene reacts to them yet
+beyond the debug overlay's `Input` line and an attack sound.
+
+**Sound.** Built-in retro sound effects are generated in code
+(`crates/engine-core/src/platform/synth.rs`): `attack`, `pad_connected`,
+`pad_disconnected`, `step`. Any `.wav` file in `assets/sounds/` is loaded at
+start-up as a sound named after the file, and replaces a built-in sound of the
+same name.
 
 **Peer-to-peer test.** Start a Matchbox signaling server (for example
 `cargo install matchbox_server && matchbox_server`, which listens on port
@@ -102,16 +129,19 @@ cargo test --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
-`.cargo/config.toml` builds with `-D warnings`, so any warning fails the
+Add `--features engine-core/sdl-from-source` if your system has no SDL3
+package. `.cargo/config.toml` builds with `-D warnings`, so any warning fails the
 build. CI (`.github/workflows/ci.yml`) runs these on Linux, Windows and
-macOS. A few tests that need a real GPU are `#[ignore]`d; run them with
+macOS, building SDL3 from source, and also checks the build without SDL.
+The SDL tests use a virtual controller and a silent audio driver, so they need
+no hardware. A few tests that need a real GPU are `#[ignore]`d; run them with
 `cargo test -- --ignored`.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `crates/engine-core` | The game binary: window, main loop, game systems, character loading (`characters.rs`), CLI |
+| `crates/engine-core` | The game binary: window, main loop, game systems, character loading (`characters.rs`), gamepads and audio through SDL3 (`platform/`), CLI |
 | `crates/rend3` | Vulkan renderer (vulkanalia): PBR and N64 material shading, GPU skinning, shadows, Forward+ light culling, glTF loader, ImGui overlay. Shaders in `shaders/` |
 | `crates/ecs-core` | Archetype ECS with snapshot/restore and deterministic checksums (`StableHash`). No `unsafe` |
 | `crates/rollback-net` | Rollback: GGRS + Matchbox P2P session, local/sync-test session, input encoding, component registry, UDP transport |

@@ -11,7 +11,8 @@
 - [ ] T-601 [A] [007] Create `crates/fighter-sim` crate, workspace member, `#![forbid(unsafe_code)]` (`crates/fighter-sim/`) → —
 - [ ] T-602 [A] [007] `Fx` Q16.16 + `Vec2Fx`, arithmetic, `StableHash` (`fighter-sim/src/fx.rs`) → T-601
 - [ ] T-603 [A] [007] `sin_deg`/`cos_deg` literal table + generator script; `Aabb::overlaps`/`mirrored` (`fighter-sim/src/math.rs`, `scripts/gen_trig_table.py`) → T-602
-- [ ] T-604 [A] [007] `INPUT_JUMP`, `INPUT_ATTACK` (alias `INPUT_FIRE`), `pressed()`; keyboard mapping for 2 local players (`rollback-net/src/input.rs`, `engine-core/src/main.rs`) → —
+- [~] T-604 [A] [007] `INPUT_JUMP`, `INPUT_ATTACK` (alias `INPUT_FIRE`), `pressed()`; keyboard mapping for 2 local players (`rollback-net/src/input.rs`, `engine-core/src/main.rs`) → —
+  - Done: SDL3 gamepads feed the input bits (D-pad / left stick, south or west button = `INPUT_FIRE`), `engine-core/src/platform/`. Left: `INPUT_JUMP` and its button, `pressed()`, a second local player (one pad or key set each).
 
 ## Phase B: Movement and stage
 

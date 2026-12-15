@@ -6,6 +6,7 @@ pub mod fps;
 pub mod mod_entities;
 pub mod mod_loading;
 pub mod net;
+pub mod platform;
 pub mod systems;
 
 pub fn init_logging() {

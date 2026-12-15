@@ -9,6 +9,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # The runners have no SDL3 package: build SDL3 from source (CMake) and
+  # link it statically.
+  SDL_FEATURES: --features engine-core/sdl-from-source
 
 jobs:
   test:
@@ -29,16 +32,19 @@ jobs:
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
 
+      - name: Check the build without SDL
+        run: cargo check -p engine-core --no-default-features --features animation
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets ${{ env.SDL_FEATURES }} -- -D warnings
 
       - name: Run tests
-        run: cargo test --workspace
+        run: cargo test --workspace ${{ env.SDL_FEATURES }}
 
       - name: Check docs
-        run: cargo doc --workspace --no-deps
+        run: cargo doc --workspace --no-deps ${{ env.SDL_FEATURES }}
         env:
           RUSTDOCFLAGS: -D warnings

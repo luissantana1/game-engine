@@ -20,11 +20,17 @@ imgui = { version = "0.12", features = ["docking"] }
 clap = { version = "4", features = ["derive"] }
 futures = { version = "0.3", features = ["thread-pool"] }
 matchbox_socket = { version = "0.14", features = ["ggrs"] }
+sdl3 = { version = "0.23", optional = true }
 
 [features]
-default = ["animation"]
+default = ["animation", "sdl"]
 # Gates AnimatorComponent, animation_system, and bone state.
 animation = ["dep:animation"]
+# Gamepads and audio through SDL3 (links the system's SDL3 library).
+sdl = ["dep:sdl3"]
+# Build SDL3 from source and link it statically, for machines without an
+# SDL3 package (CI, Ubuntu 24.04, Windows, macOS). Needs CMake.
+sdl-from-source = ["sdl", "sdl3/build-from-source-static"]
 
 [dev-dependencies]
 tempfile = "3"

@@ -21,6 +21,7 @@ use engine_core::characters;
 use engine_core::components::{Camera, RenderQueue, register_game_components};
 use engine_core::fps::FpsCounter;
 use engine_core::net::client::NetClient;
+use engine_core::platform::Platform;
 #[cfg(feature = "animation")]
 use engine_core::systems::{animation_system, bone_matrices_system};
 use engine_core::systems::{
@@ -59,7 +60,15 @@ struct App {
     gui: Option<ImGuiOverlay>,
     args: CliArgs,
     net_client: Option<NetClient>,
+    /// Keyboard input bits, updated by key events.
     current_input: u32,
+    /// Keyboard + gamepad input bits for this frame: what the simulation
+    /// and the network see.
+    frame_input: u32,
+    /// Gamepads and audio (SDL3).
+    platform: Platform,
+    /// Whether the window has focus; gamepad input is ignored without it.
+    focused: bool,
     local_frame: u64,
     game_session: Option<GameSession>,
     ggrs_session: Option<GgrsGameSession>,
@@ -162,6 +171,9 @@ impl App {
             args,
             net_client: None,
             current_input: 0,
+            frame_input: 0,
+            platform: Platform::new(),
+            focused: true,
             local_frame: 0,
             game_session: None,
             ggrs_session: None,
@@ -728,6 +740,23 @@ impl ApplicationHandler for App {
                 self.fps_counter.record(delta_ms);
 
                 self.accumulator += delta_ms / 1000.0;
+
+                // Combine keyboard and gamepad into this frame's input.
+                self.platform.update();
+                let pad = if self.focused {
+                    self.platform.gamepad_input()
+                } else {
+                    0
+                };
+                let input = self.current_input | pad;
+                let fire = INPUT_FIRE as u32;
+                if input & fire != 0 && self.frame_input & fire == 0 {
+                    // Presentation only: played from live input, never
+                    // from a rollback re-simulation.
+                    self.platform.play("attack");
+                }
+                self.frame_input = input;
+
                 const FIXED_DT: f32 = 1.0 / 60.0;
 
                 if let Some(ref mut client) = self.net_client {
@@ -745,9 +774,9 @@ impl ApplicationHandler for App {
                     }
                     self.last_rtt = client.rtt_ms();
                     if client.is_connected() {
-                        let dir = direction(self.current_input as u8);
+                        let dir = direction(self.frame_input as u8);
                         let input = PlayerInput {
-                            buttons: self.current_input,
+                            buttons: self.frame_input,
                             analog_x: dir.0,
                             analog_y: dir.1,
                         };
@@ -762,7 +791,7 @@ impl ApplicationHandler for App {
                         let inputs = FrameInputs {
                             frame: session.current_frame(),
                             local: PlayerInput {
-                                buttons: self.current_input,
+                                buttons: self.frame_input,
                                 analog_x: 0.0,
                                 analog_y: 0.0,
                             },
@@ -789,7 +818,7 @@ impl ApplicationHandler for App {
                         session.add_local_input(
                             0,
                             PlayerInput {
-                                buttons: self.current_input,
+                                buttons: self.frame_input,
                                 analog_x: 0.0,
                                 analog_y: 0.0,
                             },
@@ -930,7 +959,8 @@ impl ApplicationHandler for App {
                                 ui.text(format!("Net: {state}"));
                                 ui.text(format!("RTT: {:.1} ms", self.last_rtt));
                                 ui.text(format!("Frame: {}", self.local_frame));
-                                ui.text(format!("Input: {:05b}", self.current_input));
+                                ui.text(format!("Input: {:05b}", self.frame_input));
+                                ui.text(self.platform.status());
                                 if let Some(ref session) = self.game_session {
                                     ui.text(format!("Session frame: {}", session.current_frame()));
                                     ui.text(format!("Players: {}", session.player_count()));
@@ -1063,6 +1093,9 @@ impl ApplicationHandler for App {
                     );
                     std::process::exit(0);
                 }
+            }
+            WindowEvent::Focused(focused) => {
+                self.focused = focused;
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
