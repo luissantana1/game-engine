@@ -79,11 +79,13 @@ pub fn builtin_sounds() -> Vec<(&'static str, Vec<f32>)> {
     let mut disconnected = tone(Wave::Square, 990.0, 990.0, 0.07, 0.15);
     disconnected.extend(tone(Wave::Square, 660.0, 660.0, 0.10, 0.15));
     let step = tone(Wave::Triangle, 180.0, 90.0, 0.05, 0.3);
+    let jump = tone(Wave::Square, 300.0, 900.0, 0.12, 0.15);
     vec![
         ("attack", attack),
         ("pad_connected", connected),
         ("pad_disconnected", disconnected),
         ("step", step),
+        ("jump", jump),
     ]
 }
 

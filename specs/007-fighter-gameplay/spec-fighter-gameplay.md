@@ -106,7 +106,7 @@ pub struct Fighter {
     pub character: CharacterId,     // index into CharacterRegistry (not rollback state)
     pub position: Vec2Fx,
     pub velocity: Vec2Fx,
-    pub facing: i8,                 // +1 right, -1 left
+    pub facing: Facing,             // Right | Left (`Facing::sign()` = ±1)
     pub grounded: bool,
     pub jumps_left: u8,
     pub action: Action,
@@ -281,6 +281,7 @@ New crate `crates/fighter-sim`: `ecs-core`, `rollback-net`, `serde`,
 1. **D1 fixed point vs. `f32`.** Fixed point is recommended. Keeping `f32`
    is simpler to write but leaves cross-platform determinism unproven.
 2. **D7 JSON vs. RON** for character files.
-3. Should the demo keep the 3D character model, or start with coloured
-   boxes until fighting animations exist? The current model has only an
-   idle-fight clip, so attacks and hitstun would reuse it.
+3. ~~Boxes or the 3D characters?~~ Resolved (2026-12-14): the N64
+   characters (farmer, fisherman) are drawn from Phase B on. They have idle,
+   walk, jump and chop clips; hitstun and other attacks need new clips from
+   the n64-character pipeline (`documentation/3d/n64-character-skill/`).

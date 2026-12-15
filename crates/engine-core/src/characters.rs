@@ -180,17 +180,38 @@ pub fn to_skeletal_clip(clip: &GltfClip) -> SkeletalClip {
         bones,
         duration: clip.duration,
         looping: clip.looping,
+        events: clip.events.clone(),
+    }
+}
+
+/// The entities of a spawned character. Move it by setting the same
+/// `Transform` on all of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnedCharacter {
+    /// Carries the skeleton (`SkeletalMeshComponent`).
+    pub root: ecs_core::EntityId,
+    /// One per mesh part.
+    pub parts: Vec<ecs_core::EntityId>,
+}
+
+impl SpawnedCharacter {
+    /// Place the whole character.
+    pub fn set_transform(&self, world: &mut World, transform: Transform) {
+        for id in std::iter::once(&self.root).chain(&self.parts) {
+            if let Some(t) = world.get_mut::<Transform>(*id) {
+                *t = transform;
+            }
+        }
     }
 }
 
 /// Spawn `character` into `world`: one entity carrying the skeleton, plus one
-/// entity per mesh part at the same transform. Returns the skeleton entity
-/// (or the first part, for a character without a skeleton).
+/// entity per mesh part at the same transform.
 ///
 /// Clips with root motion (e.g. `walk`, which moves the character forward)
 /// are left out: the demo plays everything in place and cycles through the
 /// remaining clips.
-pub fn spawn_character(world: &mut World, character: &LoadedCharacter) -> ecs_core::EntityId {
+pub fn spawn_character(world: &mut World, character: &LoadedCharacter) -> SpawnedCharacter {
     let transform = Transform {
         position: character.position,
         rotation: [0.0, 0.0, 0.0, 1.0],
@@ -223,8 +244,10 @@ pub fn spawn_character(world: &mut World, character: &LoadedCharacter) -> ecs_co
         world.add_component(root, comp);
     }
 
+    let mut parts = Vec::with_capacity(character.parts.len());
     for part in &character.parts {
         let id = world.spawn(());
+        parts.push(id);
         world.add_component(id, transform);
         world.add_component(
             id,
@@ -239,5 +262,5 @@ pub fn spawn_character(world: &mut World, character: &LoadedCharacter) -> ecs_co
             },
         );
     }
-    root
+    SpawnedCharacter { root, parts }
 }

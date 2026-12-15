@@ -86,23 +86,30 @@ cargo run -p engine-core -- [OPTIONS]
 | `--connect <ADDR>` | Connect to the UDP relay server (`crates/server`). Incomplete: remote inputs are not applied yet |
 | `--mod-dir <PATH>` | Load mods from a directory |
 | `--full-screen` | Borderless full screen (F11 toggles it while running) |
+| `--fighter` | Two-player fighter mode: the farmer and the fisherman on a platform (spec 007). Add `--synctest` to re-simulate every frame and report desyncs |
 | `--auto-exit-after-seconds <N>` | Quit after N seconds (benchmarks, CI smoke runs) |
 
 **Controls.** ↑ / ↓ zoom the camera, ← / → orbit it, F11 toggles full screen.
 
-| Game input | Keyboard | Gamepad |
-|---|---|---|
-| Up / down / left / right | W S A D | D-pad or left stick |
-| Attack (`INPUT_FIRE`) | Space | South or west face button (A / X on Xbox) |
+| Game input | Player 1 keys | Player 2 keys (`--fighter`) | Gamepad |
+|---|---|---|---|
+| Up / down / left / right | W S A D | Arrow keys | D-pad or left stick |
+| Jump (`INPUT_JUMP`) | Space | Right Ctrl | South face button (A on Xbox, Cross on PlayStation) |
+| Attack (`INPUT_ATTACK`) | J | Right Shift | West face button (X on Xbox, Square on PlayStation) |
+
+In `--fighter` mode the first controller connected is player 1 and the
+second is player 2, and the camera is fixed (the arrows belong to player 2).
+Fighters walk, jump, double jump, and fall off the edges; falling out of the
+arena respawns them. Attacks come with Phase C.
 
 Any controller SDL3 knows works (Xbox, PlayStation, Switch Pro and many
 more), and can be plugged in while the engine runs. Keyboard and gamepad
-feed the same rollback input. Nothing in the demo scene reacts to them yet
-beyond the debug overlay's `Input` line and an attack sound.
+feed the same rollback input. In the default demo scene they only show on the
+debug overlay's `Input` line and play a sound on each jump and attack press.
 
 **Sound.** Built-in retro sound effects are generated in code
-(`crates/engine-core/src/platform/synth.rs`): `attack`, `pad_connected`,
-`pad_disconnected`, `step`. Any `.wav` file in `assets/sounds/` is loaded at
+(`crates/engine-core/src/platform/synth.rs`): `attack`, `jump`,
+`pad_connected`, `pad_disconnected`, `step`. Any `.wav` file in `assets/sounds/` is loaded at
 start-up as a sound named after the file, and replaces a built-in sound of the
 same name.
 
@@ -141,9 +148,10 @@ no hardware. A few tests that need a real GPU are `#[ignore]`d; run them with
 
 | Path | Contents |
 |---|---|
-| `crates/engine-core` | The game binary: window, main loop, game systems, character loading (`characters.rs`), gamepads and audio through SDL3 (`platform/`), CLI |
+| `crates/engine-core` | The game binary: window, main loop, game systems, character loading (`characters.rs`), the `--fighter` mode (`fighter_mode.rs`), gamepads and audio through SDL3 (`platform/`), CLI |
 | `crates/rend3` | Vulkan renderer (vulkanalia): PBR and N64 material shading, GPU skinning, shadows, Forward+ light culling, glTF loader, ImGui overlay. Shaders in `shaders/` |
 | `crates/ecs-core` | Archetype ECS with snapshot/restore and deterministic checksums (`StableHash`). No `unsafe` |
+| `crates/fighter-sim` | Fighter gameplay simulation (spec 007): fixed-point maths (`Fx`, Q16.16), whole-degree `sin`/`cos` from a table (`scripts/gen_trig_table.py`), boxes; fighter state, movement, jumps and stage collision. No floats in game state, so every machine computes the same match |
 | `crates/rollback-net` | Rollback: GGRS + Matchbox P2P session, local/sync-test session, input encoding, component registry, UDP transport |
 | `crates/animation` | Keyframe and skeletal animation (clips, blending, bone matrices) |
 | `crates/mod-loader` | Mod manifests, dependencies, enable/disable, asset overlay |
@@ -268,11 +276,11 @@ latest reconciliation log.
 - **Done:** renderer, glTF + skinned animation with named clips, N64
   materials, character generator (tested end to end with the fisherman), ECS with rollback snapshots, GGRS P2P sessions, sync testing,
   mod loading basics, relay server scaffold.
-- **Next:** spec 007, core fighter gameplay
-  (`specs/007-fighter-gameplay/`): deterministic movement, gravity and
-  jumping, frame data, hitboxes, knockback with DI, ledges and stocks.
-  Phase A starts with the simulation's number type (fixed point is the
-  recommended choice, still to be confirmed).
+- **In progress:** spec 007, core fighter gameplay
+  (`specs/007-fighter-gameplay/`). Phases A and B are done: fixed-point
+  maths, jump / attack inputs, and `--fighter` mode, where two players walk,
+  jump, double jump and fall off a platform as the farmer and the fisherman.
+  **Next is Phase C:** attacks with frame data (startup, active, recovery).
 - **Open:** `--connect` ignores remote inputs (task T-413); a two-peer GGRS
   integration test; the remaining mod-system items (spec 006); CI wasm
   build, benchmarks and release packaging (Phase 5).

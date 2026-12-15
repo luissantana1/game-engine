@@ -56,6 +56,16 @@ pub struct SkeletalClip {
     pub bones: Vec<Option<animation::Animation>>,
     pub duration: f32,
     pub looping: bool,
+    /// Named moments (`takeoff`, `hit`, …), sorted by time.
+    pub events: Vec<rend3::gltf_loader::ClipEvent>,
+}
+
+#[cfg(feature = "animation")]
+impl SkeletalClip {
+    /// Time of the first event called `name`.
+    pub fn event_time(&self, name: &str) -> Option<f32> {
+        self.events.iter().find(|e| e.name == name).map(|e| e.time)
+    }
 }
 
 #[cfg(feature = "animation")]

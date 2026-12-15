@@ -32,6 +32,12 @@ pub struct CliArgs {
 
     #[arg(
         long,
+        help = "Two-player fighter mode: the farmer and the fisherman on a platform"
+    )]
+    pub fighter: bool,
+
+    #[arg(
+        long,
         help = "Auto-exit after N seconds of successful operation (for benchmarking)"
     )]
     pub auto_exit_after_seconds: Option<u64>,

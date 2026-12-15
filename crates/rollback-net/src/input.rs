@@ -1,8 +1,30 @@
+//! Input bits: one `u32` per player per frame (`PlayerInput::buttons`).
+//! Only the low 8 bits are used so far.
+
 pub const INPUT_UP: u8 = 1 << 0;
 pub const INPUT_DOWN: u8 = 1 << 1;
 pub const INPUT_LEFT: u8 = 1 << 2;
 pub const INPUT_RIGHT: u8 = 1 << 3;
-pub const INPUT_FIRE: u8 = 1 << 4;
+pub const INPUT_ATTACK: u8 = 1 << 4;
+pub const INPUT_JUMP: u8 = 1 << 5;
+
+/// Old name of [`INPUT_ATTACK`].
+#[deprecated(note = "use INPUT_ATTACK")]
+pub const INPUT_FIRE: u8 = INPUT_ATTACK;
+
+/// Buttons pressed this frame that were up last frame (the press edge).
+/// Jump and attack trigger on the press, so holding a button doesn't
+/// repeat them (spec 007, D9).
+///
+/// ```
+/// use rollback_net::input::{INPUT_JUMP, pressed};
+/// let held = INPUT_JUMP as u32;
+/// assert_eq!(pressed(held, 0) & held, held); // just pressed
+/// assert_eq!(pressed(held, held), 0); // still held: no new press
+/// ```
+pub fn pressed(buttons: u32, prev: u32) -> u32 {
+    buttons & !prev
+}
 
 pub fn direction(input: u8) -> (f32, f32) {
     let mut dx = 0.0f32;
@@ -27,8 +49,8 @@ pub fn direction(input: u8) -> (f32, f32) {
     }
 }
 
-pub fn fire(input: u8) -> bool {
-    input & INPUT_FIRE != 0
+pub fn attack(input: u8) -> bool {
+    input & INPUT_ATTACK != 0
 }
 
 #[cfg(test)]
@@ -56,14 +78,27 @@ mod tests {
     }
 
     #[test]
-    fn test_fire_bit() {
-        assert_eq!(INPUT_FIRE, 0x10);
+    fn test_attack_and_jump_bits() {
+        assert_eq!(INPUT_ATTACK, 0x10);
+        assert_eq!(INPUT_JUMP, 0x20);
+        #[allow(deprecated)]
+        let old = INPUT_FIRE;
+        assert_eq!(old, INPUT_ATTACK);
     }
 
     #[test]
     fn test_bits_are_distinct() {
-        let all = INPUT_UP | INPUT_DOWN | INPUT_LEFT | INPUT_RIGHT | INPUT_FIRE;
-        assert_eq!(all, 0x1F);
+        let all = INPUT_UP | INPUT_DOWN | INPUT_LEFT | INPUT_RIGHT | INPUT_ATTACK | INPUT_JUMP;
+        assert_eq!(all, 0x3F);
+    }
+
+    #[test]
+    fn test_pressed_is_the_press_edge() {
+        let (jump, attack) = (INPUT_JUMP as u32, INPUT_ATTACK as u32);
+        assert_eq!(pressed(jump, 0), jump);
+        assert_eq!(pressed(jump, jump), 0);
+        assert_eq!(pressed(0, jump), 0, "release is not a press");
+        assert_eq!(pressed(jump | attack, jump), attack);
     }
 
     #[test]
@@ -109,18 +144,18 @@ mod tests {
     }
 
     #[test]
-    fn test_fire_true() {
-        assert!(fire(INPUT_FIRE));
+    fn test_attack_true() {
+        assert!(attack(INPUT_ATTACK));
     }
 
     #[test]
-    fn test_fire_false() {
-        assert!(!fire(INPUT_UP));
-        assert!(!fire(0));
+    fn test_attack_false() {
+        assert!(!attack(INPUT_UP));
+        assert!(!attack(0));
     }
 
     #[test]
-    fn test_fire_with_other_bits() {
-        assert!(fire(INPUT_FIRE | INPUT_UP | INPUT_RIGHT));
+    fn test_attack_with_other_bits() {
+        assert!(attack(INPUT_ATTACK | INPUT_UP | INPUT_RIGHT));
     }
 }

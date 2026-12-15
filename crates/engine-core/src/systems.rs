@@ -618,6 +618,7 @@ mod tests {
             bones: vec![Some(a)],
             duration,
             looping,
+            events: Vec::new(),
         }
     }
 

@@ -19,6 +19,8 @@ use engine_core::args::CliArgs;
 #[cfg(feature = "animation")]
 use engine_core::characters;
 use engine_core::components::{Camera, RenderQueue, register_game_components};
+#[cfg(feature = "animation")]
+use engine_core::fighter_mode::{self, FighterMode};
 use engine_core::fps::FpsCounter;
 use engine_core::net::client::NetClient;
 use engine_core::platform::Platform;
@@ -31,7 +33,9 @@ use futures::executor::ThreadPool;
 use matchbox_socket::WebRtcSocketBuilder;
 use rollback_net::client::ClientEvent;
 use rollback_net::ggrs_session::GgrsGameSession;
-use rollback_net::input::{INPUT_DOWN, INPUT_FIRE, INPUT_LEFT, INPUT_RIGHT, INPUT_UP, direction};
+use rollback_net::input::{
+    INPUT_ATTACK, INPUT_DOWN, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_UP, direction, pressed,
+};
 use rollback_net::input_buffer::FrameInputs;
 use rollback_net::peer::PlayerInput;
 use rollback_net::schedule::{RollbackSchedule, SystemLabel};
@@ -62,6 +66,11 @@ struct App {
     net_client: Option<NetClient>,
     /// Keyboard input bits, updated by key events.
     current_input: u32,
+    /// Player 2's keyboard bits (`--fighter`: arrows, Right Ctrl, Right Shift).
+    p2_input: u32,
+    /// `--fighter` mode: the two-player match.
+    #[cfg(feature = "animation")]
+    fighter: Option<FighterMode>,
     /// Keyboard + gamepad input bits for this frame: what the simulation
     /// and the network see.
     frame_input: u32,
@@ -171,6 +180,9 @@ impl App {
             args,
             net_client: None,
             current_input: 0,
+            p2_input: 0,
+            #[cfg(feature = "animation")]
+            fighter: None,
             frame_input: 0,
             platform: Platform::new(),
             focused: true,
@@ -353,6 +365,8 @@ impl ApplicationHandler for App {
         let window = event_loop.create_window(window_attrs).unwrap();
 
         let config = RenderConfig::default();
+        // Mutated only to load characters (the `animation` feature).
+        #[cfg_attr(not(feature = "animation"), allow(unused_mut))]
         let mut renderer = Renderer::new(&window, config).expect("Failed to create renderer");
 
         // Character models are optional: a missing or broken one is skipped
@@ -367,6 +381,19 @@ impl ApplicationHandler for App {
                         self.characters.push(c);
                     }
                     Err(e) => tracing::warn!("character '{}' not loaded: {e}", spec.name),
+                }
+            }
+            if self.args.fighter {
+                match FighterMode::new(&mut renderer, &self.characters, self.args.synctest) {
+                    Ok(mode) => {
+                        let (theta, phi, distance, target) = fighter_mode::CAMERA;
+                        self.camera_theta = theta;
+                        self.camera_phi = phi;
+                        self.camera_distance = distance;
+                        self.camera_target = target;
+                        self.fighter = Some(mode);
+                    }
+                    Err(e) => tracing::warn!("fighter mode not started: {e}"),
                 }
             }
         }
@@ -394,6 +421,12 @@ impl ApplicationHandler for App {
                     self.last_event = format!("Invalid address '{addr_str}': {e}");
                 }
             }
+        }
+
+        #[cfg(feature = "animation")]
+        if self.fighter.is_some() {
+            self.last_event = "Fighter mode: P1 WASD/Space/J, P2 arrows/RCtrl/RShift".into();
+            return;
         }
 
         if let Some(ref room_url) = self.args.matchbox {
@@ -510,8 +543,13 @@ impl ApplicationHandler for App {
             gui.handle_event(&event);
         }
 
-        // Camera control: arrow keys adjust distance/theta.
-        if let WindowEvent::KeyboardInput { event: ref kb, .. } = event {
+        // Camera control: arrow keys adjust distance/theta (in `--fighter`
+        // mode the camera is fixed and the arrows are player 2's).
+        #[cfg(feature = "animation")]
+        let camera_keys = self.fighter.is_none();
+        #[cfg(not(feature = "animation"))]
+        let camera_keys = true;
+        if camera_keys && let WindowEvent::KeyboardInput { event: ref kb, .. } = event {
             use winit::event::ElementState;
             if kb.state == ElementState::Pressed {
                 match kb.physical_key {
@@ -749,13 +787,35 @@ impl ApplicationHandler for App {
                     0
                 };
                 let input = self.current_input | pad;
-                let fire = INPUT_FIRE as u32;
-                if input & fire != 0 && self.frame_input & fire == 0 {
-                    // Presentation only: played from live input, never
-                    // from a rollback re-simulation.
-                    self.platform.play("attack");
+                // Presentation only: sounds play from live input, never
+                // from a rollback re-simulation.
+                let new_presses = pressed(input, self.frame_input);
+                #[cfg(feature = "animation")]
+                let demo_sounds = self.fighter.is_none();
+                #[cfg(not(feature = "animation"))]
+                let demo_sounds = true;
+                if demo_sounds {
+                    if new_presses & INPUT_ATTACK as u32 != 0 {
+                        self.platform.play("attack");
+                    }
+                    if new_presses & INPUT_JUMP as u32 != 0 {
+                        self.platform.play("jump");
+                    }
                 }
                 self.frame_input = input;
+
+                // Fighter mode: each player has a keyboard half and a pad.
+                #[cfg(feature = "animation")]
+                let fighter_buttons = {
+                    let pad = |i| {
+                        if self.focused {
+                            self.platform.gamepad_input_for(i)
+                        } else {
+                            0
+                        }
+                    };
+                    [self.current_input | pad(0), self.p2_input | pad(1)]
+                };
 
                 const FIXED_DT: f32 = 1.0 / 60.0;
 
@@ -787,6 +847,10 @@ impl ApplicationHandler for App {
 
                 let mut simulation_steps = 0;
                 while self.accumulator >= FIXED_DT {
+                    #[cfg(feature = "animation")]
+                    if let Some(ref mut fighter) = self.fighter {
+                        fighter.advance(fighter_buttons);
+                    }
                     if let Some(ref mut session) = self.game_session {
                         let inputs = FrameInputs {
                             frame: session.current_frame(),
@@ -849,6 +913,14 @@ impl ApplicationHandler for App {
                     }
                 }
 
+                // Fighter mode: rebuild the view from the simulation.
+                #[cfg(feature = "animation")]
+                if let Some(ref mut fighter) = self.fighter {
+                    for sound in fighter.present(delta_ms / 1000.0) {
+                        self.platform.play(sound);
+                    }
+                }
+
                 // Read the device_alive flag BEFORE taking the
                 // mutable borrow below, so the imgui closure can
                 // use the cached bool without trying to re-borrow
@@ -905,7 +977,9 @@ impl ApplicationHandler for App {
                         // advances in `animation_system` on each fixed step;
                         // advancing it per rendered frame made the animation
                         // run (render fps / 60) times too fast.
-                        let skeletons = if let Some(ref mut session) = self.game_session {
+                        let skeletons = if let Some(ref mut fighter) = self.fighter {
+                            fighter.bone_matrices()
+                        } else if let Some(ref mut session) = self.game_session {
                             bone_matrices_system(session.world_mut(), 0.0)
                         } else if let Some(ref mut session) = self.ggrs_session {
                             bone_matrices_system(session.world_mut(), 0.0)
@@ -961,6 +1035,12 @@ impl ApplicationHandler for App {
                                 ui.text(format!("Frame: {}", self.local_frame));
                                 ui.text(format!("Input: {:05b}", self.frame_input));
                                 ui.text(self.platform.status());
+                                #[cfg(feature = "animation")]
+                                if let Some(ref fighter) = self.fighter {
+                                    for line in fighter.status() {
+                                        ui.text(line);
+                                    }
+                                }
                                 if let Some(ref session) = self.game_session {
                                     ui.text(format!("Session frame: {}", session.current_frame()));
                                     ui.text(format!("Players: {}", session.player_count()));
@@ -1016,6 +1096,10 @@ impl ApplicationHandler for App {
                         && let Some(queue) = world.get::<RenderQueue>(root)
                     {
                         scene.renderables.clone_from(&queue.renderables);
+                    }
+                    #[cfg(feature = "animation")]
+                    if let Some(ref mut fighter) = self.fighter {
+                        scene.renderables = fighter.renderables();
                     }
 
                     let camera = CameraParams::from_mode(&rend3::camera::CameraMode::orbit(
@@ -1124,7 +1208,29 @@ impl ApplicationHandler for App {
                                 apply_bit(self.current_input, INPUT_RIGHT, pressed);
                         }
                         KeyCode::Space => {
-                            self.current_input = apply_bit(self.current_input, INPUT_FIRE, pressed);
+                            self.current_input = apply_bit(self.current_input, INPUT_JUMP, pressed);
+                        }
+                        KeyCode::ArrowUp => {
+                            self.p2_input = apply_bit(self.p2_input, INPUT_UP, pressed);
+                        }
+                        KeyCode::ArrowDown => {
+                            self.p2_input = apply_bit(self.p2_input, INPUT_DOWN, pressed);
+                        }
+                        KeyCode::ArrowLeft => {
+                            self.p2_input = apply_bit(self.p2_input, INPUT_LEFT, pressed);
+                        }
+                        KeyCode::ArrowRight => {
+                            self.p2_input = apply_bit(self.p2_input, INPUT_RIGHT, pressed);
+                        }
+                        KeyCode::ControlRight => {
+                            self.p2_input = apply_bit(self.p2_input, INPUT_JUMP, pressed);
+                        }
+                        KeyCode::ShiftRight => {
+                            self.p2_input = apply_bit(self.p2_input, INPUT_ATTACK, pressed);
+                        }
+                        KeyCode::KeyJ => {
+                            self.current_input =
+                                apply_bit(self.current_input, INPUT_ATTACK, pressed);
                         }
                         _ => {}
                     }

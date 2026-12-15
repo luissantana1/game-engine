@@ -9,6 +9,7 @@ members = [
     "crates/engine-core",
     "crates/server",
     "crates/animation",
+    "crates/fighter-sim",
 ]
 
 [workspace.package]

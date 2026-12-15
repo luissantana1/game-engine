@@ -1,7 +1,9 @@
 //! Gamepad state -> rollback input bits. Pure, so it is tested without SDL
 //! or a controller.
 
-use rollback_net::input::{INPUT_DOWN, INPUT_FIRE, INPUT_LEFT, INPUT_RIGHT, INPUT_UP};
+use rollback_net::input::{
+    INPUT_ATTACK, INPUT_DOWN, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_UP,
+};
 
 /// How far the left stick must move (of ±32767) to count as a direction.
 /// About 37%: far enough that a resting stick never registers.
@@ -25,8 +27,7 @@ pub struct PadState {
 }
 
 /// The input bits for one gamepad: D-pad or left stick for directions,
-/// south or west face button for `INPUT_FIRE` (attack). Jump gets its own
-/// bit with spec 007's T-604.
+/// south face button for `INPUT_JUMP`, west face button for `INPUT_ATTACK`.
 pub fn pad_bits(s: &PadState) -> u8 {
     let mut bits = 0;
     if s.dpad_up || s.left_y < -STICK_THRESHOLD {
@@ -41,8 +42,11 @@ pub fn pad_bits(s: &PadState) -> u8 {
     if s.dpad_right || s.left_x > STICK_THRESHOLD {
         bits |= INPUT_RIGHT;
     }
-    if s.south || s.west {
-        bits |= INPUT_FIRE;
+    if s.south {
+        bits |= INPUT_JUMP;
+    }
+    if s.west {
+        bits |= INPUT_ATTACK;
     }
     bits
 }
@@ -92,11 +96,11 @@ mod tests {
             south: true,
             ..Default::default()
         };
-        assert_eq!(pad_bits(&s), INPUT_LEFT | INPUT_FIRE);
+        assert_eq!(pad_bits(&s), INPUT_LEFT | INPUT_JUMP);
         let s = PadState {
             west: true,
             ..Default::default()
         };
-        assert_eq!(pad_bits(&s), INPUT_FIRE);
+        assert_eq!(pad_bits(&s), INPUT_ATTACK);
     }
 }

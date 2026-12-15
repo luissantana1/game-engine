@@ -3,7 +3,7 @@
 #![cfg(feature = "sdl")]
 
 use engine_core::platform::gamepad::{Gamepads, PadEvent};
-use rollback_net::input::{INPUT_FIRE, INPUT_LEFT, INPUT_UP};
+use rollback_net::input::{INPUT_ATTACK, INPUT_JUMP, INPUT_LEFT, INPUT_UP};
 use sdl3::gamepad::{Axis, Button};
 use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
 
@@ -54,7 +54,7 @@ fn virtual_gamepad_plug_input_unplug() {
     assert_eq!(pads.count(), before + 1);
     assert_eq!(pads.input_bits(), 0, "a resting pad gives no input");
 
-    // Stick up (negative Y), D-pad left, south button.
+    // Stick up (negative Y), D-pad left, south (jump) and west (attack).
     let stick = joysticks
         .open(connection.id())
         .expect("open virtual joystick");
@@ -65,8 +65,14 @@ fn virtual_gamepad_plug_input_unplug() {
     stick
         .set_virtual_button(Button::South.to_ll().0 as u32, true)
         .unwrap();
+    stick
+        .set_virtual_button(Button::West.to_ll().0 as u32, true)
+        .unwrap();
     pads.poll();
-    assert_eq!(pads.input_bits(), INPUT_UP | INPUT_LEFT | INPUT_FIRE);
+    assert_eq!(
+        pads.input_bits(),
+        INPUT_UP | INPUT_LEFT | INPUT_JUMP | INPUT_ATTACK
+    );
 
     stick.set_virtual_axis(1, 0).unwrap();
     stick
@@ -74,6 +80,9 @@ fn virtual_gamepad_plug_input_unplug() {
         .unwrap();
     stick
         .set_virtual_button(Button::South.to_ll().0 as u32, false)
+        .unwrap();
+    stick
+        .set_virtual_button(Button::West.to_ll().0 as u32, false)
         .unwrap();
     pads.poll();
     assert_eq!(pads.input_bits(), 0);

@@ -168,7 +168,7 @@ D, E ──► H
 |------|------------|
 | Fixed-point precision (Q16.16 resolution 1.5e-5, range ±32768) | Stage units ~1 m; blast zones within ±500; clamp velocities |
 | Feel tuning takes iteration | All constants in data files; reload on restart |
-| Only one animation clip in the current model | Phase B–F use boxes; Phase G maps every action to the idle clip until more clips exist |
+| Few animation clips (idle, walk, jump, chop) | Phase B already maps idle / walk / jump / landing; new clips (hitstun, more attacks) come from the n64-character pipeline, and missing ones fall back to idle |
 | ECS iteration order affects results | Systems collect fighters and sort by `player` before acting |
 | Scope creep (shields, grabs, specials) | Listed out of scope in the spec; separate spec later |
 

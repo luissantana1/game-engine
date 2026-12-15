@@ -90,6 +90,13 @@ impl Platform {
         self.gamepads.as_ref().map_or(0, |p| p.input_bits() as u32)
     }
 
+    /// Input bits from the `index`-th connected gamepad (one per player).
+    pub fn gamepad_input_for(&self, index: usize) -> u32 {
+        self.gamepads
+            .as_ref()
+            .map_or(0, |p| p.pad_bits(index) as u32)
+    }
+
     pub fn play(&mut self, sound: &str) {
         if let Some(audio) = &mut self.audio
             && !audio.play(sound)
@@ -120,6 +127,9 @@ impl Platform {
     }
     pub fn update(&mut self) {}
     pub fn gamepad_input(&self) -> u32 {
+        0
+    }
+    pub fn gamepad_input_for(&self, _index: usize) -> u32 {
         0
     }
     pub fn play(&mut self, _sound: &str) {}

@@ -1,0 +1,12 @@
+[package]
+name = "fighter-sim"
+version.workspace = true
+edition.workspace = true
+description = "Deterministic platform-fighter simulation: fixed-point maths, no floats in game state"
+
+[dependencies]
+ecs-core = { path = "../ecs-core" }
+rollback-net = { path = "../rollback-net" }
+
+[dev-dependencies]
+proptest.workspace = true

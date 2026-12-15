@@ -8,6 +8,7 @@ default-run = "engine-core"
 rend3 = { path = "../rend3" }
 rollback-net = { path = "../rollback-net" }
 ecs-core = { path = "../ecs-core" }
+fighter-sim = { path = "../fighter-sim", optional = true }
 asset-pipe = { path = "../asset-pipe" }
 mod-loader = { path = "../mod-loader" }
 animation = { path = "../animation", optional = true }
@@ -25,7 +26,7 @@ sdl3 = { version = "0.23", optional = true }
 [features]
 default = ["animation", "sdl"]
 # Gates AnimatorComponent, animation_system, and bone state.
-animation = ["dep:animation"]
+animation = ["dep:animation", "dep:fighter-sim"]
 # Gamepads and audio through SDL3 (links the system's SDL3 library).
 sdl = ["dep:sdl3"]
 # Build SDL3 from source and link it statically, for machines without an

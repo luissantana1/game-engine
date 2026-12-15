@@ -1,6 +1,7 @@
 # Tasks: Core Fighter Gameplay
 
 **Format**: `T-NNN [Phase] [007] Description (File) → Deps`
+**Decisions**: D1 fixed point approved and implemented (2026-12-14); open question 3 resolved: N64 characters from Phase B; D7 (JSON) still open, needed by Phase F.
 **Status**: `[x]` done · `[~]` partial · `[ ]` not started
 **Spec**: [spec-fighter-gameplay.md](spec-fighter-gameplay.md) · **Plan**: [plan-fighter-gameplay.md](plan-fighter-gameplay.md)
 
@@ -8,19 +9,21 @@
 
 ## Phase A: Foundations
 
-- [ ] T-601 [A] [007] Create `crates/fighter-sim` crate, workspace member, `#![forbid(unsafe_code)]` (`crates/fighter-sim/`) → —
-- [ ] T-602 [A] [007] `Fx` Q16.16 + `Vec2Fx`, arithmetic, `StableHash` (`fighter-sim/src/fx.rs`) → T-601
-- [ ] T-603 [A] [007] `sin_deg`/`cos_deg` literal table + generator script; `Aabb::overlaps`/`mirrored` (`fighter-sim/src/math.rs`, `scripts/gen_trig_table.py`) → T-602
-- [~] T-604 [A] [007] `INPUT_JUMP`, `INPUT_ATTACK` (alias `INPUT_FIRE`), `pressed()`; keyboard mapping for 2 local players (`rollback-net/src/input.rs`, `engine-core/src/main.rs`) → —
-  - Done: SDL3 gamepads feed the input bits (D-pad / left stick, south or west button = `INPUT_FIRE`), `engine-core/src/platform/`. Left: `INPUT_JUMP` and its button, `pressed()`, a second local player (one pad or key set each).
+- [x] T-601 [A] [007] Create `crates/fighter-sim` crate, workspace member, `#![forbid(unsafe_code)]` (`crates/fighter-sim/`) → —
+- [x] T-602 [A] [007] `Fx` Q16.16 + `Vec2Fx`, arithmetic, `StableHash` (`fighter-sim/src/fx.rs`) → T-601
+- [x] T-603 [A] [007] `sin_deg`/`cos_deg` literal table + generator script; `Aabb::overlaps`/`mirrored` (`fighter-sim/src/math.rs`, `scripts/gen_trig_table.py`) → T-602
+- [x] T-604 [A] [007] `INPUT_JUMP`, `INPUT_ATTACK` (alias `INPUT_FIRE`), `pressed()`; keyboard mapping for 2 local players (`rollback-net/src/input.rs`, `engine-core/src/main.rs`) → —
+  - P1: WASD, Space = jump, J = attack. P2 (`--fighter`): arrows, Right Ctrl = jump, Right Shift = attack (outside fighter mode the arrows stay on the demo camera). Gamepads: one per player in connection order; south = jump, west = attack (SDL3, `engine-core/src/platform/`).
 
 ## Phase B: Movement and stage
 
-- [ ] T-611 [B] [007] `Fighter`, `MatchState` components, rollback registration + checksums (`fighter-sim/src/state.rs`) → T-602
-- [ ] T-612 [B] [007] Built-in default character + stage definitions (`fighter-sim/src/defaults.rs`) → T-611
-- [ ] T-613 [B] [007] Input + movement systems: walk, air control, jump, double jump, gravity, facing (`fighter-sim/src/movement.rs`) → T-604, T-612
-- [ ] T-614 [B] [007] Stage collision: landing, side push-out (`fighter-sim/src/stage.rs`) → T-613
-- [ ] T-615 [B] [007] engine-core `--fighter` mode: spawn 2 fighters, box rendering at (x, y, 0), side camera (`engine-core/src/main.rs`, `args.rs`) → T-614
+- [x] T-611 [B] [007] `Fighter`, `MatchState` components, rollback registration + checksums (`fighter-sim/src/state.rs`) → T-602
+- [x] T-612 [B] [007] Built-in default character + stage definitions (`fighter-sim/src/defaults.rs`) → T-611
+- [x] T-613 [B] [007] Input + movement systems: walk, air control, jump, double jump, gravity, facing (`fighter-sim/src/movement.rs`) → T-604, T-612
+- [x] T-614 [B] [007] Stage collision: landing, side push-out (`fighter-sim/src/stage.rs`) → T-613
+- [x] T-615 [B] [007] engine-core `--fighter` mode: spawn 2 fighters, box rendering at (x, y, 0), side camera (`engine-core/src/main.rs`, `args.rs`) → T-614
+  - Drawn with the N64 characters (farmer = P1, fisherman = P2) on a vertex-coloured platform instead of boxes, from a separate view world rebuilt every frame (an early part of D4 / T-661–T-662: idle, walk, jump and landing poses from fighter state). `engine-core/src/fighter_mode.rs`.
+  - Phase B notes: fighters pass through each other (no body blocking); leaving the blast zone respawns at the spawn point until stocks arrive in T-642.
 
 ## Phase C: Frame data and actions
 

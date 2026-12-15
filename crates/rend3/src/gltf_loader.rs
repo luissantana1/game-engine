@@ -100,6 +100,24 @@ pub struct GltfClip {
     pub root_motion: bool,
     /// Indexed like the skeleton's bones.
     pub bones: Vec<Option<GltfBoneAnimation>>,
+    /// `extras.events`: named moments in the clip (`hit`, `footstep_l`,
+    /// `takeoff`, `land`, …), sorted by time.
+    pub events: Vec<ClipEvent>,
+}
+
+/// A named moment in a clip.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipEvent {
+    /// Seconds from the start of the clip.
+    pub time: f32,
+    pub name: String,
+}
+
+impl GltfClip {
+    /// Time of the first event called `name`.
+    pub fn event_time(&self, name: &str) -> Option<f32> {
+        self.events.iter().find(|e| e.name == name).map(|e| e.time)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -345,6 +363,7 @@ fn extract_scene(
                         .and_then(|r| r.as_bool())
                         .unwrap_or(false),
                     bones,
+                    events: parse_events(&extras),
                 };
                 tracing::info!(
                     "clip '{}': {:.2}s, loop={}, root_motion={}, {} bones animated",
@@ -697,6 +716,27 @@ fn reindex_parents(old_parents: &[Option<usize>], perm: &[usize]) -> Vec<Option<
         .collect()
 }
 
+/// `extras.events` (`[{"t": 0.38, "name": "hit"}, …]`), sorted by time.
+/// Entries without a time or name are skipped.
+fn parse_events(extras: &serde_json::Value) -> Vec<ClipEvent> {
+    let mut events: Vec<ClipEvent> = extras
+        .get("events")
+        .and_then(|e| e.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|e| {
+                    Some(ClipEvent {
+                        time: e.get("t")?.as_f64()? as f32,
+                        name: e.get("name")?.as_str()?.to_owned(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    events.sort_by(|a, b| a.time.total_cmp(&b.time));
+    events
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -758,6 +798,19 @@ mod tests {
 
     // Regression: every glTF animation used to be merged into one track set,
     // so a file with idle + walk + chop played all of them at once.
+    #[test]
+    fn clip_events_load_sorted() {
+        let scene = load_gltf_scene(&farmer_path()).unwrap();
+        let sk = scene.skeletal_data.unwrap();
+        let jump = sk.clips.iter().find(|c| c.name == "jump").unwrap();
+        let names: Vec<_> = jump.events.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["takeoff", "apex", "land", "cancel_window"]);
+        assert_eq!(jump.event_time("apex"), Some(0.5));
+        assert_eq!(jump.event_time("missing"), None);
+        let idle = sk.clips.iter().find(|c| c.name == "idle").unwrap();
+        assert!(idle.events.is_empty());
+    }
+
     #[test]
     fn clips_load_separately_with_extras() {
         let scene = load_gltf_scene(&farmer_path()).unwrap();

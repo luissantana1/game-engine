@@ -73,6 +73,14 @@ impl Gamepads {
         self.pads.len()
     }
 
+    /// Input bits from the `index`-th connected gamepad (in connection
+    /// order), or 0 if there is none.
+    pub fn pad_bits(&self, index: usize) -> u8 {
+        self.pads
+            .get(index)
+            .map_or(0, |(_, pad)| pad_bits(&read_state(pad)))
+    }
+
     /// Input bits from every connected gamepad combined (one local player).
     pub fn input_bits(&self) -> u8 {
         self.pads

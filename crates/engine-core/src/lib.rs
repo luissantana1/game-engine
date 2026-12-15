@@ -2,6 +2,8 @@ pub mod args;
 #[cfg(feature = "animation")]
 pub mod characters;
 pub mod components;
+#[cfg(feature = "animation")]
+pub mod fighter_mode;
 pub mod fps;
 pub mod mod_entities;
 pub mod mod_loading;
