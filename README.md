@@ -90,6 +90,10 @@ cargo run -p engine-core -- [OPTIONS]
 | `--debug-ecb` | With `--fighter`: draw each fighter's stage-collision diamond (ECB) in orange |
 | `--auto-exit-after-seconds <N>` | Quit after N seconds (benchmarks, CI smoke runs) |
 
+**Shortcut (Linux / macOS):** `./play.sh` builds the latest code and starts `--fighter`
+without the per-frame debug lines. Extra options are passed on, for example
+`./play.sh --debug-ecb`; `LOG=all ./play.sh` shows the full log.
+
 **Controls.** ↑ / ↓ zoom the camera, ← / → orbit it, F11 toggles full screen.
 
 | Game input | Player 1 keys | Player 2 keys (`--fighter`) | Gamepad |
@@ -126,13 +130,12 @@ own landing lag. Attacks have startup, active and recovery frames
 Any controller SDL3 knows works (Xbox, PlayStation, Switch Pro and many
 more), and can be plugged in while the engine runs. Keyboard and gamepad
 feed the same rollback input. In the default demo scene they only show on the
-debug overlay's `Input` line and play a sound on each jump and attack press.
+debug overlay's `Input` line.
 
-**Sound.** Built-in retro sound effects are generated in code
-(`crates/engine-core/src/platform/synth.rs`): `attack`, `jump`,
-`pad_connected`, `pad_disconnected`, `step`. Any `.wav` file in `assets/sounds/` is loaded at
-start-up as a sound named after the file, and replaces a built-in sound of the
-same name.
+**Sound.** The engine has no sound effects of its own. Any `.wav` file in
+`assets/sounds/` is loaded at start-up as a sound named after the file. The
+game plays these names when they exist: `attack`, `jump`, `step` (landings
+and dashes), `fast_fall`, `pad_connected` and `pad_disconnected`.
 
 **Peer-to-peer test.** Start a Matchbox signaling server (for example
 `cargo install matchbox_server && matchbox_server`, which listens on port

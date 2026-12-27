@@ -2,8 +2,7 @@
 //! WAV files in other formats are converted to the engine format.
 #![cfg(feature = "sdl")]
 
-use engine_core::platform::audio::Audio;
-use engine_core::platform::synth::{SAMPLE_RATE, builtin_sounds};
+use engine_core::platform::audio::{Audio, SAMPLE_RATE};
 
 /// A 16-bit stereo PCM WAV file at `rate` Hz with `frames` frames.
 fn wav_bytes(rate: u32, frames: u32) -> Vec<u8> {
@@ -37,9 +36,8 @@ fn sounds_play_and_wav_files_convert() {
     let mut audio = Audio::new(&sdl).expect("audio");
     assert_eq!(audio.driver(), "dummy");
 
-    for (name, samples) in builtin_sounds() {
-        audio.add(name, samples);
-    }
+    audio.add("attack", vec![0.1; 480]);
+    audio.add("step", vec![0.1; 480]);
     assert!(audio.play("attack"));
     assert!(!audio.play("no_such_sound"));
     // More sounds than voices: the oldest voice is reused.

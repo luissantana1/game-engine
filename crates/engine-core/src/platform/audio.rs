@@ -8,7 +8,8 @@ use std::path::Path;
 
 use sdl3::audio::{AudioDevice, AudioFormat, AudioSpec, AudioSpecWAV, AudioStreamOwner};
 
-use super::synth::SAMPLE_RATE;
+/// Sample rate of every sound the engine plays (mono `f32`).
+pub const SAMPLE_RATE: u32 = 48_000;
 
 /// Sounds that can play at the same time; a new one replaces the oldest.
 const VOICES: usize = 8;
@@ -94,7 +95,7 @@ impl Audio {
     }
 
     /// Load every `.wav` in `dir`, named after the file (`hit.wav` -> `hit`).
-    /// Replaces a built-in sound of the same name. A missing folder is fine.
+    /// A missing folder is fine.
     pub fn load_dir(&mut self, dir: &Path) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;

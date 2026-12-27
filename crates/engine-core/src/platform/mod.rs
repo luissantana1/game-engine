@@ -10,7 +10,6 @@
 //! never trigger them from code that a rollback re-runs.
 
 pub mod mapping;
-pub mod synth;
 
 #[cfg(feature = "sdl")]
 pub mod audio;
@@ -18,7 +17,8 @@ pub mod audio;
 pub mod gamepad;
 
 /// Where `.wav` files are loaded from at start-up (relative to the working
-/// directory). Each file becomes a sound named after it.
+/// directory). Each file becomes a sound named after it. The engine has no
+/// sounds of its own.
 pub const SOUND_DIR: &str = "assets/sounds";
 
 #[cfg(feature = "sdl")]
@@ -58,9 +58,6 @@ impl Platform {
             .map_err(|e| tracing::warn!("no audio: {e}"))
             .ok()
             .map(|mut a| {
-                for (name, samples) in synth::builtin_sounds() {
-                    a.add(name, samples);
-                }
                 a.load_dir(std::path::Path::new(SOUND_DIR));
                 a
             });
@@ -97,11 +94,11 @@ impl Platform {
             .map_or(0, |p| p.pad_bits(index) as u32)
     }
 
+    /// Play a sound loaded from [`SOUND_DIR`]; silent if there is none by
+    /// that name.
     pub fn play(&mut self, sound: &str) {
-        if let Some(audio) = &mut self.audio
-            && !audio.play(sound)
-        {
-            tracing::warn!("no sound named '{sound}'");
+        if let Some(audio) = &mut self.audio {
+            audio.play(sound);
         }
     }
 
