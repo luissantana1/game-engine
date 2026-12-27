@@ -80,12 +80,19 @@ pub fn builtin_sounds() -> Vec<(&'static str, Vec<f32>)> {
     disconnected.extend(tone(Wave::Square, 660.0, 660.0, 0.10, 0.15));
     let step = tone(Wave::Triangle, 180.0, 90.0, 0.05, 0.3);
     let jump = tone(Wave::Square, 300.0, 900.0, 0.12, 0.15);
+    // A short downward whoosh with a bright blip on top: the fall turning
+    // fast.
+    let fast_fall = mix(
+        tone(Wave::Noise, 2500.0, 400.0, 0.14, 0.18),
+        &tone(Wave::Square, 1400.0, 500.0, 0.06, 0.12),
+    );
     vec![
         ("attack", attack),
         ("pad_connected", connected),
         ("pad_disconnected", disconnected),
         ("step", step),
         ("jump", jump),
+        ("fast_fall", fast_fall),
     ]
 }
 

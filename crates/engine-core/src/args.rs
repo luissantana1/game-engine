@@ -38,6 +38,12 @@ pub struct CliArgs {
 
     #[arg(
         long,
+        help = "With --fighter: draw each fighter's stage-collision diamond (ECB)"
+    )]
+    pub debug_ecb: bool,
+
+    #[arg(
+        long,
         help = "Auto-exit after N seconds of successful operation (for benchmarking)"
     )]
     pub auto_exit_after_seconds: Option<u64>,

@@ -52,9 +52,16 @@ pub fn spawn_match(world: &mut World, players: u8, rules: &Rules) -> Vec<EntityI
 
 /// One fighter, one frame.
 pub fn step_fighter(f: &mut Fighter, buttons: u32, rules: &Rules) {
-    let new = pressed(buttons, f.prev_buttons);
+    let mut new = pressed(buttons, f.prev_buttons);
+    // Dropping through a platform happens before movement; its down press
+    // is used up, so it isn't also a fast fall.
+    if stage::drop_through(f, new, &rules.character, &rules.stage) {
+        use rollback_net::input::{INPUT_DOWN, INPUT_DOWN_FLICK};
+        new &= !((INPUT_DOWN | INPUT_DOWN_FLICK) as u32);
+    }
+    let (prev_position, prev_ecb) = (f.position, f.ecb);
     movement::apply(f, buttons, new, &rules.character);
-    stage::collide(f, &rules.character, &rules.stage);
+    stage::collide(f, prev_position, prev_ecb, &rules.character, &rules.stage);
     stage::check_blast_zone(f, &rules.character, &rules.stage);
     f.prev_buttons = buttons;
 }

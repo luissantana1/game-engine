@@ -1,7 +1,7 @@
 # Tasks: Core Fighter Gameplay
 
 **Format**: `T-NNN [Phase] [007] Description (File) → Deps`
-**Decisions**: D1 fixed point approved and implemented (2026-12-14); open question 3 resolved: N64 characters from Phase B; D7 (JSON) still open, needed by Phase F.
+**Decisions**: D1 fixed point approved and implemented (2026-12-14); open question 3 resolved: N64 characters from Phase B; D11 Melee-style ECB approved and implemented (2026-12-15); D12 run / walk modifier (2026-12-15); D7 (JSON) still open, needed by Phase F.
 **Status**: `[x]` done · `[~]` partial · `[ ]` not started
 **Spec**: [spec-fighter-gameplay.md](spec-fighter-gameplay.md) · **Plan**: [plan-fighter-gameplay.md](plan-fighter-gameplay.md)
 
@@ -24,11 +24,22 @@
 - [x] T-615 [B] [007] engine-core `--fighter` mode: spawn 2 fighters, box rendering at (x, y, 0), side camera (`engine-core/src/main.rs`, `args.rs`) → T-614
   - Drawn with the N64 characters (farmer = P1, fisherman = P2) on a vertex-coloured platform instead of boxes, from a separate view world rebuilt every frame (an early part of D4 / T-661–T-662: idle, walk, jump and landing poses from fighter state). `engine-core/src/fighter_mode.rs`.
   - Phase B notes: fighters pass through each other (no body blocking); leaving the blast zone respawns at the spawn point until stocks arrive in T-642.
+- [x] T-616 [B] [007] Melee-style ECB (D11): diamond in `Fighter`, ground/air shapes, swept landing with the bottom point, walls with the side points, ceilings with the top point, edges by the bottom point (`fighter-sim/src/ecb.rs`, `stage.rs`) → T-614
+- [x] T-617 [B] [007] Solid and pass-through platforms, drop-through on down press with the ECB lock; default stage gets three pass-through platforms (`fighter-sim/src/stage.rs`, `defaults.rs`) → T-616
+- [x] T-618 [B] [007] `--fighter`: draw every platform; `--debug-ecb` draws each fighter's ECB diamond (`engine-core/src/fighter_mode.rs`) → T-617
+- [x] T-619 [B] [007] Run and walk (D12): `run_speed`, `INPUT_WALK` (keys, light stick tilt, left shoulder), running-jump momentum; run clip (`animations/run.json`) added to both characters; walk/run playback matched to ground speed by stride length (`fighter-sim/src/movement.rs`, `engine-core/src/platform/mapping.rs`, `engine-core/src/fighter_mode.rs`) → T-613
 
 ## Phase C: Frame data and actions
 
 - [ ] T-621 [C] [007] `Action` state machine, `MoveDef` startup/active/recovery (`fighter-sim/src/action.rs`) → T-611
 - [ ] T-622 [C] [007] Attack start on press; move selection from stick + grounded; landing lag (`fighter-sim/src/action.rs`) → T-621, T-613
+- [ ] T-623 [C] [007] Per-frame ECB for actions (D11): bake each clip's ECB from the bounding box of a fixed bone set (Melee uses six), padded to a minimum size and with the bottom clamped at ≥ 0, at 60 fps into `MoveDef::ecb` (offline tool, `Fx` output) → T-621, T-616
+- [x] T-624 [C] [007] ECB fixes from the Melee reference: airborne bottom never below the position; lock freezes only the bottom point; leaving the ground (jump, walk/run off, drop) freezes the bottom for 10 frames; drop-through ignores that platform instead of a negative bottom (`fighter-sim/src/stage.rs`, `ecb.rs`) → T-616
+- [x] T-625 [C] [007] Jumpsquat (`jumpsquat_frames`), short hop on release (`hop_velocity`), jump horizontal = ground × carry-over + stick boost, capped; double jump replaces horizontal speed (`fighter-sim/src/action.rs`, `movement.rs`) → T-621
+- [x] T-626 [C] [007] Air physics: fast fall on a down press after the apex (`fast_fall_speed`); drift decays by `air_friction` above max and with no input; clamp to max air speed when the jump animation ends; fall speed retuned to ~0.75 × jump speed (`fighter-sim/src/movement.rs`) → T-621
+- [x] T-627 [C] [007] Ground states: dash (initial speed, `dash_frames`, reverse = dash dance) → run; run brake skid with `traction`; turn; walk accelerates with traction (`fighter-sim/src/action.rs`) → T-621
+- [x] T-628 [C] [007] Teeter: walking stops at platform edges; dash/run fall off (`fighter-sim/src/stage.rs`) → T-627
+- [x] T-629 [C] [007] Landing lag (`landing_lag_frames`) with traction slide (`fighter-sim/src/action.rs`) → T-621
 
 ## Phase D: Hits, knockback, DI
 

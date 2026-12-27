@@ -816,7 +816,27 @@ mod tests {
         let scene = load_gltf_scene(&farmer_path()).unwrap();
         let sk = scene.skeletal_data.unwrap();
         let names: Vec<_> = sk.clips.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["idle", "walk", "walk_inplace", "chop", "jump"]);
+        assert_eq!(
+            names,
+            [
+                "idle",
+                "walk",
+                "walk_inplace",
+                "chop",
+                "jump",
+                "run",
+                "run_inplace",
+                "dash",
+                "skid",
+                "teeter",
+                "walk_fast",
+                "walk_fast_inplace"
+            ]
+        );
+        let run = &sk.clips[5];
+        assert!((run.duration - 0.4).abs() < 1e-6);
+        assert!(run.looping && run.root_motion);
+        assert!(!sk.clips[6].root_motion, "run_inplace stays put");
 
         let chop = &sk.clips[3];
         assert!((chop.duration - 0.8).abs() < 1e-6);

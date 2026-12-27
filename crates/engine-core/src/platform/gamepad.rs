@@ -6,7 +6,9 @@ use sdl3::event::Event;
 use sdl3::gamepad::{Axis, Button, Gamepad};
 use sdl3::joystick::JoystickId;
 
-use super::mapping::{PadState, pad_bits};
+use std::time::Instant;
+
+use super::mapping::{DownFlick, PadState, pad_bits};
 
 /// A controller was plugged in or unplugged.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,7 +20,9 @@ pub enum PadEvent {
 pub struct Gamepads {
     subsystem: GamepadSubsystem,
     pump: sdl3::EventPump,
-    pads: Vec<(JoystickId, Gamepad)>,
+    /// Each pad with its stick-flick tracker, in connection order.
+    pads: Vec<(JoystickId, Gamepad, DownFlick)>,
+    clock: Instant,
 }
 
 impl Gamepads {
@@ -29,11 +33,13 @@ impl Gamepads {
             subsystem,
             pump,
             pads: Vec::new(),
+            clock: Instant::now(),
         })
     }
 
-    /// Process SDL events (plug / unplug). SDL also reports controllers that
-    /// were already connected at start-up as "added", on the first call.
+    /// Process SDL events (plug / unplug) and track stick flicks. Call once
+    /// per frame. SDL also reports controllers that were already connected
+    /// at start-up as "added", on the first call.
     pub fn poll(&mut self) -> Vec<PadEvent> {
         let mut events = Vec::new();
         let sdl_events: Vec<Event> = self.pump.poll_iter().collect();
@@ -41,8 +47,8 @@ impl Gamepads {
             match ev {
                 Event::GamepadAdded { which, .. } => self.open(which, &mut events),
                 Event::GamepadRemoved { which, .. } => {
-                    if let Some(i) = self.pads.iter().position(|(id, _)| *id == which) {
-                        let (_, pad) = self.pads.remove(i);
+                    if let Some(i) = self.pads.iter().position(|(id, ..)| *id == which) {
+                        let (_, pad, _) = self.pads.remove(i);
                         let name = pad.name().unwrap_or_else(|| "gamepad".into());
                         tracing::info!("gamepad disconnected: {name}");
                         events.push(PadEvent::Disconnected(name));
@@ -51,11 +57,15 @@ impl Gamepads {
                 _ => {}
             }
         }
+        let now_ms = self.clock.elapsed().as_millis() as u64;
+        for (_, pad, flick) in &mut self.pads {
+            flick.update(pad.axis(Axis::LeftY), now_ms);
+        }
         events
     }
 
     fn open(&mut self, which: JoystickId, events: &mut Vec<PadEvent>) {
-        if self.pads.iter().any(|(id, _)| *id == which) {
+        if self.pads.iter().any(|(id, ..)| *id == which) {
             return;
         }
         match self.subsystem.open(which) {
@@ -63,7 +73,7 @@ impl Gamepads {
                 let name = pad.name().unwrap_or_else(|| "gamepad".into());
                 tracing::info!("gamepad connected: {name}");
                 events.push(PadEvent::Connected(name));
-                self.pads.push((which, pad));
+                self.pads.push((which, pad, DownFlick::default()));
             }
             Err(e) => tracing::warn!("could not open gamepad: {e}"),
         }
@@ -78,18 +88,18 @@ impl Gamepads {
     pub fn pad_bits(&self, index: usize) -> u8 {
         self.pads
             .get(index)
-            .map_or(0, |(_, pad)| pad_bits(&read_state(pad)))
+            .map_or(0, |(_, pad, flick)| pad_bits(&read_state(pad, flick)))
     }
 
     /// Input bits from every connected gamepad combined (one local player).
     pub fn input_bits(&self) -> u8 {
-        self.pads
-            .iter()
-            .fold(0, |bits, (_, pad)| bits | pad_bits(&read_state(pad)))
+        self.pads.iter().fold(0, |bits, (_, pad, flick)| {
+            bits | pad_bits(&read_state(pad, flick))
+        })
     }
 }
 
-fn read_state(pad: &Gamepad) -> PadState {
+fn read_state(pad: &Gamepad, flick: &DownFlick) -> PadState {
     PadState {
         dpad_up: pad.button(Button::DPadUp),
         dpad_down: pad.button(Button::DPadDown),
@@ -97,7 +107,9 @@ fn read_state(pad: &Gamepad) -> PadState {
         dpad_right: pad.button(Button::DPadRight),
         south: pad.button(Button::South),
         west: pad.button(Button::West),
+        left_shoulder: pad.button(Button::LeftShoulder),
         left_x: pad.axis(Axis::LeftX),
         left_y: pad.axis(Axis::LeftY),
+        stick_flicked_down: flick.flicked(),
     }
 }

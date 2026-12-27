@@ -86,21 +86,37 @@ cargo run -p engine-core -- [OPTIONS]
 | `--connect <ADDR>` | Connect to the UDP relay server (`crates/server`). Incomplete: remote inputs are not applied yet |
 | `--mod-dir <PATH>` | Load mods from a directory |
 | `--full-screen` | Borderless full screen (F11 toggles it while running) |
-| `--fighter` | Two-player fighter mode: the farmer and the fisherman on a platform (spec 007). Add `--synctest` to re-simulate every frame and report desyncs |
+| `--fighter` | Two-player fighter mode: the farmer and the fisherman on a stage with platforms (spec 007). Add `--synctest` to re-simulate every frame and report desyncs |
+| `--debug-ecb` | With `--fighter`: draw each fighter's stage-collision diamond (ECB) in orange |
 | `--auto-exit-after-seconds <N>` | Quit after N seconds (benchmarks, CI smoke runs) |
 
 **Controls.** ↑ / ↓ zoom the camera, ← / → orbit it, F11 toggles full screen.
 
 | Game input | Player 1 keys | Player 2 keys (`--fighter`) | Gamepad |
 |---|---|---|---|
-| Up / down / left / right | W S A D | Arrow keys | D-pad or left stick |
+| Up / down / left / right (run) | W S A D | Arrow keys | D-pad or left stick |
+| Walk (`INPUT_WALK`, hold with left/right) | Left Shift | `/` | Light stick tilt, or left shoulder |
 | Jump (`INPUT_JUMP`) | Space | Right Ctrl | South face button (A on Xbox, Cross on PlayStation) |
 | Attack (`INPUT_ATTACK`) | J | Right Shift | West face button (X on Xbox, Square on PlayStation) |
 
 In `--fighter` mode the first controller connected is player 1 and the
 second is player 2, and the camera is fixed (the arrows belong to player 2).
-Fighters walk, jump, double jump, and fall off the edges; falling out of the
-arena respawns them. Attacks come with Phase C.
+Movement follows Melee's rules (spec 007, "Melee reference"): pressing a direction
+dashes, and holding it runs (a direction still held when you land walks:
+press it again to dash); the other way early in a dash dash-dances;
+letting go of a run skids, and reversing turns around with a skid. Holding
+the walk modifier walks instead (as in Rivals of Aether): it starts as a
+slow creep and builds to a brisk walk over half a second, and walking stops
+and teeters at edges while dashing and running go off them. A jump crouches
+for a few frames first (let go of jump during it for a short hop) and
+carries ground speed, so running jumps go about half as far again as
+standing ones; the double jump takes the held direction instead.
+Down after the top of a jump fast-falls (on a stick it has to be a quick
+flick, as in Melee; a slow push doesn't), and landings have a short lag.
+Falling out of the arena respawns. The stage has three wooden pass-through platforms: jump
+up through them, and press down while standing on one to drop through.
+Collision with the stage uses a Melee-style diamond (the ECB, spec 007 D11);
+add `--debug-ecb` to see it. Attacks come with Phase C.
 
 Any controller SDL3 knows works (Xbox, PlayStation, Switch Pro and many
 more), and can be plugged in while the engine runs. Keyboard and gamepad
@@ -151,7 +167,7 @@ no hardware. A few tests that need a real GPU are `#[ignore]`d; run them with
 | `crates/engine-core` | The game binary: window, main loop, game systems, character loading (`characters.rs`), the `--fighter` mode (`fighter_mode.rs`), gamepads and audio through SDL3 (`platform/`), CLI |
 | `crates/rend3` | Vulkan renderer (vulkanalia): PBR and N64 material shading, GPU skinning, shadows, Forward+ light culling, glTF loader, ImGui overlay. Shaders in `shaders/` |
 | `crates/ecs-core` | Archetype ECS with snapshot/restore and deterministic checksums (`StableHash`). No `unsafe` |
-| `crates/fighter-sim` | Fighter gameplay simulation (spec 007): fixed-point maths (`Fx`, Q16.16), whole-degree `sin`/`cos` from a table (`scripts/gen_trig_table.py`), boxes; fighter state, movement, jumps and stage collision. No floats in game state, so every machine computes the same match |
+| `crates/fighter-sim` | Fighter gameplay simulation (spec 007): fixed-point maths (`Fx`, Q16.16), whole-degree `sin`/`cos` from a table (`scripts/gen_trig_table.py`), boxes; fighter state, movement, jumps, and stage collision with a Melee-style diamond ECB (floors, walls, ceilings, pass-through platforms). No floats in game state, so every machine computes the same match |
 | `crates/rollback-net` | Rollback: GGRS + Matchbox P2P session, local/sync-test session, input encoding, component registry, UDP transport |
 | `crates/animation` | Keyframe and skeletal animation (clips, blending, bone matrices) |
 | `crates/mod-loader` | Mod manifests, dependencies, enable/disable, asset overlay |

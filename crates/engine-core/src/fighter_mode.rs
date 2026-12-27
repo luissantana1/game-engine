@@ -11,7 +11,7 @@
 
 use ecs_core::EntityId;
 use ecs_core::world::World;
-use fighter_sim::{Facing, Fighter, Rules, StageDef};
+use fighter_sim::{Action, Facing, Fighter, PlatformKind, Rules, StageDef};
 use rend3::Renderer;
 use rend3::mesh::{MeshData, Vertex};
 use rend3::renderer::Renderable;
@@ -42,6 +42,16 @@ const GRASS: [f32; 4] = [0.089, 0.342, 0.047, 1.0]; // sRGB (0.33, 0.62, 0.24)
 const GRASS_DARK: [f32; 4] = [0.04, 0.171, 0.022, 1.0]; // sRGB (0.22, 0.45, 0.16)
 const DIRT: [f32; 4] = [0.214, 0.089, 0.03, 1.0]; // sRGB (0.5, 0.33, 0.19)
 const DIRT_DARK: [f32; 4] = [0.095, 0.04, 0.015, 1.0]; // sRGB (0.34, 0.22, 0.13)
+const WOOD: [f32; 4] = [0.342, 0.171, 0.064, 1.0]; // sRGB (0.62, 0.45, 0.28)
+const WOOD_DARK: [f32; 4] = [0.147, 0.068, 0.025, 1.0]; // sRGB (0.42, 0.29, 0.17)
+const ECB_COLOR: [f32; 4] = [1.0, 0.263, 0.01, 1.0]; // sRGB (1.0, 0.55, 0.1)
+/// Depth of pass-through platforms along Z.
+const PLANK_DEPTH: f32 = 1.4;
+/// `--debug-ecb`: outline thickness, and how far in front of the fighters
+/// it is drawn (in front of the models, behind the main platform's face).
+const ECB_LINE: f32 = 0.025;
+const ECB_Z: f32 = 0.3;
+
 /// Depth of the platform along Z (the simulation is 2D; this is looks only).
 const PLATFORM_DEPTH: f32 = 2.0;
 const GRASS_THICKNESS: f32 = 0.12;
@@ -100,19 +110,72 @@ fn push_box(mesh: &mut MeshData, min: [f32; 3], max: [f32; 3], colors: [[f32; 4]
     }
 }
 
-/// The stage's platform as a mesh: a dirt block with a grass slab on top,
-/// coloured with vertex colours.
+/// Every platform of the stage as one mesh, in vertex colours: solid ones
+/// are a dirt block with a grass slab on top, pass-through ones a wooden
+/// plank.
 pub fn platform_mesh(stage: &StageDef) -> MeshData {
-    let (lo, hi) = (stage.platform.min(), stage.platform.max());
-    let (x0, x1, y0, y1) = (lo.x.to_f32(), hi.x.to_f32(), lo.y.to_f32(), hi.y.to_f32());
-    let z = PLATFORM_DEPTH / 2.0;
     let mut mesh = MeshData {
         vertices: Vec::new(),
         indices: Vec::new(),
     };
+    for platform in &stage.platforms {
+        let (lo, hi) = (platform.rect.min(), platform.rect.max());
+        let (x0, x1, y0, y1) = (lo.x.to_f32(), hi.x.to_f32(), lo.y.to_f32(), hi.y.to_f32());
+        match platform.kind {
+            PlatformKind::Solid => push_ground(&mut mesh, [x0, x1, y0, y1]),
+            PlatformKind::PassThrough => {
+                let z = PLANK_DEPTH / 2.0;
+                push_box(
+                    &mut mesh,
+                    [x0, y0, -z],
+                    [x1, y1, z],
+                    [WOOD, WOOD_DARK, WOOD_DARK],
+                );
+            }
+        }
+    }
+    mesh
+}
+
+/// A one-unit quad along +X, `ECB_LINE` thick, facing +Z: one edge of the
+/// ECB outline, placed by its transform.
+fn ecb_edge_mesh() -> MeshData {
+    let h = ECB_LINE / 2.0;
+    let mut mesh = MeshData {
+        vertices: Vec::new(),
+        indices: vec![0, 1, 2, 2, 3, 0],
+    };
+    for (p, uv) in [
+        ([0.0, -h, 0.0], [0.0, 0.0]),
+        ([1.0, -h, 0.0], [1.0, 0.0]),
+        ([1.0, h, 0.0], [1.0, 1.0]),
+        ([0.0, h, 0.0], [0.0, 1.0]),
+    ] {
+        let mut v = Vertex::new(p, [0.0, 0.0, 1.0], uv);
+        v.color = ECB_COLOR;
+        mesh.vertices.push(v);
+    }
+    mesh
+}
+
+/// Transform that stretches the unit edge from `a` to `b` (on the Z plane
+/// `ECB_Z`). Only X is scaled, so the line keeps its thickness.
+fn edge_transform(a: [f32; 2], b: [f32; 2]) -> Transform {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let angle = dy.atan2(dx);
+    Transform {
+        position: [a[0], a[1], ECB_Z],
+        rotation: [0.0, 0.0, (angle / 2.0).sin(), (angle / 2.0).cos()],
+        scale: [(dx * dx + dy * dy).sqrt() + ECB_LINE / 2.0, 1.0, 1.0],
+    }
+}
+
+/// Dirt block with an overhanging grass slab.
+fn push_ground(mesh: &mut MeshData, [x0, x1, y0, y1]: [f32; 4]) {
+    let z = PLATFORM_DEPTH / 2.0;
     let grass_bottom = (y1 - GRASS_THICKNESS).max(y0);
     push_box(
-        &mut mesh,
+        mesh,
         [x0, y0, -z],
         [x1, grass_bottom, z],
         [DIRT, DIRT_DARK, DIRT],
@@ -120,12 +183,11 @@ pub fn platform_mesh(stage: &StageDef) -> MeshData {
     // The grass overhangs the dirt a little, like a cartoon lawn.
     let o = 0.04;
     push_box(
-        &mut mesh,
+        mesh,
         [x0 - o, grass_bottom, -z - o],
         [x1 + o, y1, z + o],
         [GRASS, GRASS_DARK, GRASS_DARK],
     );
-    mesh
 }
 
 /// Clip times the jump animation is drawn at, from the clip's events.
@@ -156,12 +218,47 @@ impl JumpTimes {
     }
 }
 
+/// Simulation frames per second (velocities are per frame).
+const SIM_HZ: f32 = 60.0;
+
+/// A looping ground-movement clip and how far one cycle travels, from the
+/// clip files in `documentation/3d/n64-character-skill/animations/` (root
+/// travel and duration). Playing it at `speed / metres_per_cycle` cycles a
+/// second keeps the planted foot still on the ground.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Gait {
+    clip: &'static str,
+    metres_per_cycle: f32,
+    seconds_per_cycle: f32,
+}
+
+const WALK: Gait = Gait {
+    clip: "walk_inplace",
+    metres_per_cycle: 0.62,
+    seconds_per_cycle: 1.0,
+};
+/// The long-stride walk for full walking speed (Melee has a slow, middle
+/// and fast walk; we use the slow one while speeding up).
+const WALK_FAST: Gait = Gait {
+    clip: "walk_fast_inplace",
+    metres_per_cycle: 1.05,
+    seconds_per_cycle: 0.5,
+};
+const RUN: Gait = Gait {
+    clip: "run_inplace",
+    metres_per_cycle: 1.4,
+    seconds_per_cycle: 0.4,
+};
+
 /// What the view remembers about a fighter between frames: not simulation
 /// state, only for animation and sounds.
 #[derive(Debug, Clone, Default)]
 struct AvatarState {
     clock: f32,
-    walk_clock: f32,
+    /// Where the feet are in the stride, 0..1: footstep left at 0, right
+    /// at 0.5 in both the walk and the run clip, so switching between them
+    /// keeps the legs in step.
+    stride: f32,
     /// Seconds since landing, while the landing pose plays.
     landing: Option<f32>,
     last: Option<Fighter>,
@@ -173,6 +270,97 @@ struct Avatar {
     character: SpawnedCharacter,
     jump: Option<JumpTimes>,
     state: AvatarState,
+    /// `--debug-ecb`: the four outline edges, bottom→right→top→left.
+    ecb_edges: Option<[EntityId; 4]>,
+}
+
+/// The walk clip for a walking speed (m/s): the slow walk below the
+/// midpoint between the two clips' natural paces, the fast walk above.
+/// Both put the left footstep at 0 and the right at half a cycle, so the
+/// shared stride phase switches between them in step, as Melee does.
+fn walk_gait(speed: f32) -> Gait {
+    let pace = |g: Gait| g.metres_per_cycle / g.seconds_per_cycle;
+    if speed > (pace(WALK) + pace(WALK_FAST)) / 2.0 {
+        WALK_FAST
+    } else {
+        WALK
+    }
+}
+
+/// Seconds into a one-shot clip for an action that started
+/// `action_frame` simulation frames ago.
+fn action_time(f: &Fighter) -> f32 {
+    f.action_frame as f32 / SIM_HZ
+}
+
+/// The clip and time to draw a fighter with, from its action (spec 007:
+/// the simulation's state picks the animation).
+fn pick_clip(
+    f: &Fighter,
+    s: &mut AvatarState,
+    jump: Option<JumpTimes>,
+    speed: f32,
+    dt: f32,
+    c: &fighter_sim::CharacterDef,
+) -> (&'static str, f32) {
+    // Ground gaits keep the planted foot still: the stride advances with
+    // the distance travelled.
+    let gait = match f.action {
+        Action::Walk => Some(walk_gait(speed)),
+        Action::Run => Some(RUN),
+        _ => None,
+    };
+    if let Some(g) = gait {
+        s.landing = None;
+        s.stride = (s.stride + dt * speed / g.metres_per_cycle).fract();
+        return (g.clip, s.stride * g.seconds_per_cycle);
+    }
+    match (f.action, jump) {
+        // The dash ends on the run's first contact pose: start the run
+        // there.
+        (Action::Dash, _) => {
+            s.landing = None;
+            s.stride = 0.0;
+            ("dash", action_time(f))
+        }
+        (Action::RunBrake | Action::RunTurn, _) => {
+            s.landing = None;
+            ("skid", action_time(f))
+        }
+        (Action::Teeter, _) => ("teeter", s.clock),
+        // Jumpsquat: the jump clip's crouch, reaching takeoff at liftoff.
+        (Action::JumpSquat, Some(j)) => {
+            s.landing = None;
+            let k = (f.action_frame as f32 + 1.0) / c.jumpsquat_frames.max(1) as f32;
+            ("jump", j.takeoff * (0.5 + 0.5 * k.min(1.0)))
+        }
+        (Action::Jump | Action::Fall, Some(j)) => {
+            let vy = f.velocity.y.to_f32();
+            let t = if vy > 0.0 {
+                // Rising: takeoff pose at full speed, apex at zero.
+                let v0 = c.jump_velocity.to_f32();
+                j.takeoff + (j.apex - j.takeoff) * (1.0 - vy / v0).clamp(0.0, 1.0)
+            } else {
+                // Falling: reach for the ground as speed builds.
+                let vmax = c.max_fall_speed.to_f32();
+                j.apex + (j.falling - j.apex) * (-vy / vmax).clamp(0.0, 1.0)
+            };
+            ("jump", t)
+        }
+        // Landing lag, then the rest of the landing pose while standing.
+        (Action::Landing | Action::Idle, Some(j)) if s.landing.is_some() => {
+            let since = s.landing.unwrap_or(0.0) + dt;
+            let t = j.land + since;
+            if t >= j.end {
+                s.landing = None;
+                ("idle", s.clock)
+            } else {
+                s.landing = Some(since);
+                ("jump", t)
+            }
+        }
+        _ => ("idle", s.clock),
+    }
 }
 
 pub struct FighterMode {
@@ -193,6 +381,7 @@ impl FighterMode {
         renderer: &mut Renderer,
         characters: &[LoadedCharacter],
         synctest: bool,
+        debug_ecb: bool,
     ) -> Result<Self, String> {
         let rules = Rules::default();
         let mut schedule = RollbackSchedule::new();
@@ -230,6 +419,16 @@ impl FighterMode {
             },
         );
 
+        let edge_mesh = if debug_ecb {
+            Some(
+                renderer
+                    .upload_mesh(&ecb_edge_mesh(), &instance)
+                    .map_err(|e| format!("ECB outline upload: {e}"))?,
+            )
+        } else {
+            None
+        };
+
         if characters.is_empty() {
             return Err("no character models loaded".into());
         }
@@ -241,12 +440,28 @@ impl FighterMode {
                 c.auto_cycle = false;
             }
             let jump = JumpTimes::from_view(&view, character.root);
+            let ecb_edges = edge_mesh.map(|mesh| {
+                [(); 4].map(|_| {
+                    let e = view.spawn(());
+                    view.add_component(e, Transform::default());
+                    view.add_component(
+                        e,
+                        MeshRef {
+                            mesh_handle: mesh,
+                            material_mode: MATERIAL_VERTEX_COLOR,
+                            ..Default::default()
+                        },
+                    );
+                    e
+                })
+            });
             avatars.push(Avatar {
                 player: player as u8,
                 fighter,
                 character,
                 jump,
                 state: AvatarState::default(),
+                ecb_edges,
             });
         }
 
@@ -290,7 +505,7 @@ impl FighterMode {
     }
 
     /// Update the view from the simulation: positions, facing, animation.
-    /// Returns the sounds to play (jumps and landings). `dt` is the real
+    /// Returns the sounds to play (jumps, landings, dashes and fast falls). `dt` is the real
     /// time since the last call, for idle and walk playback.
     pub fn present(&mut self, dt: f32) -> Vec<&'static str> {
         let mut sounds = Vec::new();
@@ -314,45 +529,19 @@ impl FighterMode {
                     sounds.push("step");
                     s.landing = Some(0.0);
                 }
+                let new_dash = f.action == Action::Dash
+                    && (last.action != Action::Dash || f.action_frame < last.action_frame);
+                if new_dash {
+                    sounds.push("step");
+                }
+                if f.fast_falling && !last.fast_falling {
+                    sounds.push("fast_fall");
+                }
             }
             s.last = Some(f);
 
-            let walk_speed = rules.character.walk_speed.to_f32();
-            let moving = f.velocity.x != fighter_sim::Fx::ZERO;
-            if moving && f.grounded {
-                s.landing = None;
-                s.walk_clock += dt * (f.velocity.x.to_f32().abs() / walk_speed).max(0.2);
-            }
-
-            let (clip, time) = match (f.grounded, avatar.jump) {
-                (false, Some(j)) => {
-                    let vy = f.velocity.y.to_f32();
-                    let t = if vy > 0.0 {
-                        // Rising: takeoff pose at full speed, apex at zero.
-                        let v0 = rules.character.jump_velocity.to_f32();
-                        j.takeoff + (j.apex - j.takeoff) * (1.0 - vy / v0).clamp(0.0, 1.0)
-                    } else {
-                        // Falling: reach for the ground as speed builds.
-                        let vmax = rules.character.max_fall_speed.to_f32();
-                        j.apex + (j.falling - j.apex) * (-vy / vmax).clamp(0.0, 1.0)
-                    };
-                    ("jump", t)
-                }
-                (true, Some(j)) if s.landing.is_some() => {
-                    let since = s.landing.unwrap_or(0.0) + dt;
-                    let t = j.land + since;
-                    if t >= j.end {
-                        s.landing = None;
-                        ("idle", s.clock)
-                    } else {
-                        s.landing = Some(since);
-                        ("jump", t)
-                    }
-                }
-                (true, _) if moving => ("walk_inplace", s.walk_clock),
-                _ => ("idle", s.clock),
-            };
-
+            let speed = f.velocity.x.to_f32().abs() * SIM_HZ; // m/s
+            let (clip, time) = pick_clip(&f, s, avatar.jump, speed, dt, &rules.character);
             let view = &mut self.view;
             if let Some(c) = view.get_mut::<SkeletalMeshComponent>(avatar.character.root) {
                 if c.current().is_none_or(|cur| cur.name != clip) {
@@ -375,6 +564,25 @@ impl FighterMode {
                     scale: [1.0, 1.0, 1.0],
                 },
             );
+
+            if let Some(edges) = avatar.ecb_edges {
+                let e = f.ecb;
+                let point =
+                    |dx: fighter_sim::Fx, dy: fighter_sim::Fx| [x + dx.to_f32(), y + dy.to_f32()];
+                let zero = fighter_sim::Fx::ZERO;
+                let diamond = [
+                    point(zero, e.bottom),
+                    point(e.half_width, e.side_y),
+                    point(zero, e.top),
+                    point(-e.half_width, e.side_y),
+                ];
+                for (k, id) in edges.into_iter().enumerate() {
+                    let t = edge_transform(diamond[k], diamond[(k + 1) % 4]);
+                    if let Some(slot) = view.get_mut::<Transform>(id) {
+                        *slot = t;
+                    }
+                }
+            }
         }
         sounds
     }
@@ -433,26 +641,79 @@ mod tests {
     fn platform_mesh_matches_the_stage() {
         let stage = fighter_sim::default_stage();
         let mesh = platform_mesh(&stage);
-        // Two boxes, six faces each, four corners and two triangles a face.
-        assert_eq!(mesh.vertices.len(), 48);
-        assert_eq!(mesh.indices.len(), 72);
-        let top = mesh
-            .vertices
+        // Solid: two boxes; pass-through: one. Each box: 24 corners, 36
+        // indices.
+        let boxes: usize = stage
+            .platforms
             .iter()
-            .map(|v| v.position[1])
-            .fold(f32::MIN, f32::max);
-        assert_eq!(
-            top,
-            stage.platform.max().y.to_f32(),
-            "fighters stand on the top"
-        );
-        let right = mesh
-            .vertices
-            .iter()
-            .filter(|v| v.color == DIRT)
-            .map(|v| v.position[0])
-            .fold(f32::MIN, f32::max);
-        assert_eq!(right, stage.platform.max().x.to_f32());
+            .map(|p| match p.kind {
+                PlatformKind::Solid => 2,
+                PlatformKind::PassThrough => 1,
+            })
+            .sum();
+        assert_eq!(mesh.vertices.len(), boxes * 24);
+        assert_eq!(mesh.indices.len(), boxes * 36);
+        // Every platform's walkable top is drawn where fighters stand.
+        for p in &stage.platforms {
+            let top = p.top().to_f32();
+            let (x0, x1) = (p.rect.min().x.to_f32(), p.rect.max().x.to_f32());
+            let covered = mesh.vertices.iter().any(|v| {
+                v.normal == [0.0, 1.0, 0.0]
+                    && v.position[1] == top
+                    && (v.position[0] - x0).abs() < 0.05
+            }) && mesh.vertices.iter().any(|v| {
+                v.normal == [0.0, 1.0, 0.0]
+                    && v.position[1] == top
+                    && (v.position[0] - x1).abs() < 0.05
+            });
+            assert!(covered, "top of {p:?} drawn");
+        }
+    }
+
+    #[test]
+    fn ecb_edges_join_the_diamond_points() {
+        let a = [1.0, 2.0];
+        let b = [1.3, 2.4];
+        let t = edge_transform(a, b);
+        let m: cgmath::Matrix4<f32> = t.to_matrix().into();
+        let end = m * cgmath::Vector4::new(1.0, 0.0, 0.0, 1.0);
+        // The unit edge reaches b, plus half a line width of overlap.
+        let len = 0.5 + ECB_LINE / 2.0;
+        assert!((end.x - (a[0] + 0.3 / 0.5 * len)).abs() < 1e-5);
+        assert!((end.y - (a[1] + 0.4 / 0.5 * len)).abs() < 1e-5);
+        assert_eq!(end.z, ECB_Z);
+    }
+
+    #[test]
+    fn actions_pick_their_clips() {
+        let c = fighter_sim::default_character();
+        let walk = c.walk_speed.to_f32() * SIM_HZ;
+        let run = c.run_speed.to_f32() * SIM_HZ;
+        let clip = |action, frame| {
+            let f = Fighter {
+                action,
+                action_frame: frame,
+                grounded: !matches!(action, Action::Jump | Action::Fall),
+                ..Default::default()
+            };
+            let mut s = AvatarState::default();
+            pick_clip(&f, &mut s, None, 1.0, 0.016, &c)
+        };
+        // `clip` walks at 1 m/s: the slow walk.
+        assert_eq!(clip(Action::Walk, 3).0, WALK.clip);
+        assert_eq!(walk_gait(walk), WALK_FAST, "full walking speed");
+        assert_eq!(walk_gait(0.5), WALK, "speeding up");
+        assert_eq!(clip(Action::Run, 3).0, RUN.clip);
+        assert_eq!(clip(Action::Dash, 6), ("dash", 0.1));
+        assert_eq!(clip(Action::RunBrake, 0).0, "skid");
+        assert_eq!(clip(Action::RunTurn, 0).0, "skid");
+        assert_eq!(clip(Action::Teeter, 0).0, "teeter");
+        assert_eq!(clip(Action::Idle, 0).0, "idle");
+        // Each plays at a believable rate: 0.6x to 2x the authored pace.
+        for (g, v) in [(WALK_FAST, walk), (RUN, run)] {
+            let rate = v / g.metres_per_cycle * g.seconds_per_cycle;
+            assert!((0.6..=2.0).contains(&rate), "{} plays at {rate}x", g.clip);
+        }
     }
 
     #[test]

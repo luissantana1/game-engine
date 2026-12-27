@@ -34,7 +34,8 @@ use matchbox_socket::WebRtcSocketBuilder;
 use rollback_net::client::ClientEvent;
 use rollback_net::ggrs_session::GgrsGameSession;
 use rollback_net::input::{
-    INPUT_ATTACK, INPUT_DOWN, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_UP, direction, pressed,
+    INPUT_ATTACK, INPUT_DOWN, INPUT_DOWN_FLICK, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_UP,
+    INPUT_WALK, direction, pressed,
 };
 use rollback_net::input_buffer::FrameInputs;
 use rollback_net::peer::PlayerInput;
@@ -384,7 +385,12 @@ impl ApplicationHandler for App {
                 }
             }
             if self.args.fighter {
-                match FighterMode::new(&mut renderer, &self.characters, self.args.synctest) {
+                match FighterMode::new(
+                    &mut renderer,
+                    &self.characters,
+                    self.args.synctest,
+                    self.args.debug_ecb,
+                ) {
                     Ok(mode) => {
                         let (theta, phi, distance, target) = fighter_mode::CAMERA;
                         self.camera_theta = theta;
@@ -425,7 +431,7 @@ impl ApplicationHandler for App {
 
         #[cfg(feature = "animation")]
         if self.fighter.is_some() {
-            self.last_event = "Fighter mode: P1 WASD/Space/J, P2 arrows/RCtrl/RShift".into();
+            self.last_event = "Fighter mode: P1 WASD/Space/J, LShift walk; P2 arrows/RCtrl/RShift, / walk; F11 full screen".into();
             return;
         }
 
@@ -1180,6 +1186,12 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
+                if !focused {
+                    // Keys held while switching away never send a release
+                    // here; drop them so nobody keeps walking or holding down.
+                    self.current_input = 0;
+                    self.p2_input = 0;
+                }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
@@ -1198,7 +1210,11 @@ impl ApplicationHandler for App {
                             self.current_input = apply_bit(self.current_input, INPUT_UP, pressed);
                         }
                         KeyCode::KeyS => {
-                            self.current_input = apply_bit(self.current_input, INPUT_DOWN, pressed);
+                            self.current_input = apply_bit(
+                                self.current_input,
+                                INPUT_DOWN | INPUT_DOWN_FLICK,
+                                pressed,
+                            );
                         }
                         KeyCode::KeyA => {
                             self.current_input = apply_bit(self.current_input, INPUT_LEFT, pressed);
@@ -1214,7 +1230,8 @@ impl ApplicationHandler for App {
                             self.p2_input = apply_bit(self.p2_input, INPUT_UP, pressed);
                         }
                         KeyCode::ArrowDown => {
-                            self.p2_input = apply_bit(self.p2_input, INPUT_DOWN, pressed);
+                            self.p2_input =
+                                apply_bit(self.p2_input, INPUT_DOWN | INPUT_DOWN_FLICK, pressed);
                         }
                         KeyCode::ArrowLeft => {
                             self.p2_input = apply_bit(self.p2_input, INPUT_LEFT, pressed);
@@ -1227,6 +1244,12 @@ impl ApplicationHandler for App {
                         }
                         KeyCode::ShiftRight => {
                             self.p2_input = apply_bit(self.p2_input, INPUT_ATTACK, pressed);
+                        }
+                        KeyCode::ShiftLeft => {
+                            self.current_input = apply_bit(self.current_input, INPUT_WALK, pressed);
+                        }
+                        KeyCode::Slash => {
+                            self.p2_input = apply_bit(self.p2_input, INPUT_WALK, pressed);
                         }
                         KeyCode::KeyJ => {
                             self.current_input =

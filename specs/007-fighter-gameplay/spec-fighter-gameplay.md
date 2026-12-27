@@ -60,6 +60,8 @@ components in the rollback `World`, its systems run in the
 | D8 | Hitstun = `knockback × hitstun_factor` (DI doc), replacing the frame-data doc's fixed 20 frames. | One rule for all moves; stronger hits stun longer. |
 | D9 | Jump and attack trigger on the **press** edge. Last frame's buttons are part of the fighter state. | Holding a button must not repeat jumps; edge detection must be rolled back with everything else. |
 | D10 | Up to 4 fighters; the `u8` hit mask allows 8 later (GDD §3.1). | |
+| D11 | **Melee-style ECB** (environmental collision box, approved 2026-12-15): stage collision uses a diamond of four points (top, bottom, left, right) relative to the fighter's position, not a body box. Bottom = floors and landing, left/right = walls (and ledge range in Phase E), top = ceilings. The shape comes from **data per state and per action frame**, in `Fx`; Melee computes it from animation bones, here the bones are sampled offline into tables (Phase C), so the simulation never reads animation. Grounded, the bottom point is locked to the position. Stages have solid and pass-through platforms; dropping through freezes the ECB below the platform for `drop_lock_frames` (9, as in Melee). See "Environmental collision box". |
+| D12 | **Run by default, walk with a modifier** (approved 2026-12-15), as in Rivals of Aether: left/right alone dashes, then runs (`dash_speed`, `run_speed`); `INPUT_WALK` held walks: it starts at a creep (`walk_start_speed`, 0.6 m/s) and builds to `walk_speed` (2.1 m/s, half the run; Melee's walk is usually ~0.7 of its run) over about 0.5 s, so a keyboard, which has no analog tilt, still gets slow steps from a tap and a brisk walk from holding. Gamepads set `INPUT_WALK` for a light horizontal stick tilt (stick pushed ≤ ~73% overall) or the left shoulder; keyboards use Left Shift (P1) and `/` (P2). Since T-625 to T-629 the rest follows Melee: dash dance, skids, teeter, jumpsquat, short hop, air friction, fast fall, landing lag (see "Melee reference"). | Keyboards and D-pads have no analog tilt, so walking needs a button; the stick keeps the natural light-tilt walk. | Melee's per-animation ECB is what makes moves like aerial interrupts, drop cancels and platform tech possible; mobility depends on it. Data tables instead of bones keep it deterministic and independent of the renderer (D2). |
 
 ## Scope
 
@@ -193,8 +195,10 @@ iterating fighters in ascending `player` order:
 3. **Movement**: walk or air-accelerate from left/right (not during attack
    startup on the ground, hitstun or ledge hang); jump or double jump on
    jump press; apply gravity, clamp to `max_fall_speed`; integrate position.
-4. **Stage collision**: land on the platform top when falling through it
-   (grounded, jumps reset); push out of the platform sides.
+4. **Stage collision** (ECB, D11): update the ECB from the state; land
+   when the bottom point crosses a platform top while falling (grounded,
+   jumps reset); stop at ceilings with the top point; push out of walls with
+   the side points; fall when the bottom point leaves the platform edge.
 5. **Ledges**: a falling, airborne fighter within range of a free ledge
    grabs it (snap, zero velocity, `invulnerable = ledge_invuln_frames`).
    On the ledge: jump press → jump; toward-stage press → climb.
@@ -215,8 +219,126 @@ iterating fighters in ascending `player` order:
    remains, the match is `Finished`.
 8. **End of frame**: `prev_buttons = buttons`; `MatchState.frame += 1`.
 
+### Environmental collision box
+
+The ECB is a diamond: `bottom` and `top` points straight above the position
+(offsets in Y), and `left` / `right` points at `side_y` above the position,
+`half_width` to each side. It is part of `Fighter` (rollback state) because
+it changes with state and is needed from the previous frame.
+
+| Rule | Behaviour |
+|---|---|
+| Shape | Grounded: `CharacterDef::ecb_ground`, with `bottom = 0` (locked to the position). Airborne: `ecb_air`; its bottom usually sits above the feet and is **never below them** (`bottom ≥ 0`, as Melee clamps it). From Phase C an action can give one ECB per frame (`MoveDef::ecb`), baked from its clip's bones; missing frames use the state's shape. |
+| Landing | Falling, the bottom point was on or above a platform top last frame and is on or below it now (swept, so no fall speed passes through), and the position is inside the platform's X range → position on the top, grounded, jumps refilled, ECB = ground shape. A bottom point closer to the feet lands sooner: that is how aerials that reach down land early. A dropped-through platform is skipped (below). |
+| Edges | Grounded fighters stay up while the bottom point (the position) is over the platform; past the edge they fall with the ground jump spent. (Walking will teeter instead, T-628.) |
+| Walls | A side point inside a solid platform pushes the fighter out so that point sits on the wall; horizontal speed stops. |
+| Ceilings | Rising, the top point crossing the underside of a solid platform → stopped just below it, upward speed 0. |
+| Pass-through platforms | Only their top counts: fighters jump up through them and land on them. Down **pressed** while standing on one drops through: airborne, ground jump spent, downward speed `drop_speed`, horizontal speed clamped to air speed, and that platform **ignored** by landing (`Fighter::skip_platform`) until the bottom point is below it. |
+| Lock | Leaving the ground (jump, walking or running off, dropping through) sets `ecb_lock = airborne_lock_frames` (10). While it is above 0 only the **bottom point** keeps its height (at the feet); the other points follow the state's shape. It counts down once per frame (Phase D: hitlag also counts it down). |
+| Blast zones | Use the position, not the ECB. |
+
+Validation (`Ecb::problem`, used by Phase F): `bottom ≥ 0`, `top > side_y > bottom`, `half_width > 0`, and every
+ECB at least 0.1 m tall and wide, so a shape can't collapse to a point.
+
 Tuning constants (`ledge_invuln_frames`, `hitstun_factor`, `di_strength`,
 grab range) live in the stage/rules file, not in code.
+
+### Melee reference: how movement and the ECB actually work
+
+Read on 2026-12-15 from the community decompilation of Melee
+([doldecomp/melee](https://github.com/doldecomp/melee): `src/melee/ft/ftcommon.c`,
+`ftwalkcommon.c`, `kinds/ftCommon/ftCo_{Walk,Dash,Run,RunBrake,KneeBend,Jump,JumpAerial,Fall,Landing,Pass,Ottotto}.c`,
+`src/melee/mp/mpcoll.c`). This section restates the **rules** in our own
+words so we can design against them. No code or data was copied: the
+per-character values and the shared thresholds live in the game's data
+files, which we don't use; our values are our own and tuned to our
+characters. Melee's stick is analog; where it reads "flick", that means the
+stick crossed a threshold within a few frames.
+
+**Ground**
+
+| State | Rule |
+|---|---|
+| Walk | Entered when the stick is pushed (not flicked) forward past a small threshold. Target speed = stick X × max walk speed, so walking is analog. Acceleration tapers off as speed nears the target. Three walk animations (slow, middle, fast) are chosen by current speed. |
+| Dash | Entered by a **flick** to the side. Sets an initial dash speed at once (towards the stick), then accelerates toward stick X × max run speed. A flick the other way early in the dash turns into a dash the other way (dash dance). The dash ends after a fixed number of frames. |
+| Run | Follows a dash while the stick is held forward. Accelerates toward stick X × max run speed, tapering near it. Run animation speed = ground speed ÷ a per-character scale. |
+| Run brake | Stick released while running: decelerate by traction × a multiplier for a fixed number of frames (a skid), then stand. Pressing back during it turns around, and the turn **continues from the brake's animation frame**: one skid, not two. |
+| Turn | Stick to the other side while standing or walking turns around; a flick backwards turns into a dash the other way. |
+| Friction | Above the target speed, the fighter slows by traction (ground friction) each frame instead of snapping down. Traction is stronger above walking speed. |
+| Edges | **Walking can't leave a platform:** at the edge the fighter stops (speed zeroed) and **teeters**; only pushing further forward re-enters walk. **Dash and run fall off** the edge. |
+
+**Jumps**
+
+| State | Rule |
+|---|---|
+| Jumpsquat | Jump pressed on the ground → a few grounded frames of crouch first (3–4 for most characters). Traction keeps acting during them, so the fighter slides; this is the basis of wavedashing. |
+| Short hop | If the jump button is released before the jumpsquat ends, the jump uses the smaller **hop** initial speed instead of the full jump speed. |
+| Jump speed | Horizontal: ground speed × a carry-over factor + stick X × a jump boost, capped at a per-character maximum. Vertical: full jump or hop speed. |
+| Double jump | Vertical: full jump speed × a per-character multiplier. Horizontal: **replaced** by stick X × a multiplier (old momentum is dropped). Uses one air jump. |
+
+**Air**
+
+| Rule | Behaviour |
+|---|---|
+| Gravity | Each frame `vy -= gravity`, never below `-terminal velocity`. |
+| Fast fall | Only while already falling (`vy < 0`), with the stick down after a **flick** made at most a few frames ago and still held (Melee counts frames since the stick entered the down zone; jumps, drops and fast falls use the flick up): `vy` jumps straight to `-fast fall speed` and stays there (a sound plays). So a flick held from just before the top of a jump fast-falls on the first falling frame. Ours: `fast_fall_flick_frames` (4), `Fighter::down_flick_frames`. It lasts through the fall and aerials; landing, an air jump or any other state ends it. Ours: the flick is `INPUT_DOWN_FLICK` (a stick reaching ~73% down within ~66 ms of leaving the centre; keys and the D-pad always count); a slow push sets only `INPUT_DOWN`. |
+| Drift | Accelerate by `base + stick X × multiplier` toward `stick X × max air speed`. Above that target the speed **decays by aerial friction** each frame (no snapping). No stick input also decays by aerial friction. |
+| End of a jump | When the jump animation ends and the fall state starts, horizontal speed is clamped to max air speed: a running jump keeps its momentum only through the jump animation. |
+| Landing | Normal landing has a fixed per-character landing lag before any action; traction keeps sliding the fighter meanwhile. |
+
+**ECB**
+
+| Rule | Behaviour |
+|---|---|
+| Source | Each frame the diamond is the bounding box of a fixed set of six bones (relative to the position): top and bottom on the centre line, left and right at mid-height plus a per-character offset. It is padded to a minimum height and width. |
+| Bottom on the ground | Forced to the position (0). |
+| Bottom in the air | **Clamped to never go below the position.** Aerial interrupts come from moves whose bones bring the bottom point *down towards* the feet (from its usual tucked height), not below them. |
+| Smoothing | The ECB moves toward the bone-derived target by a blend factor each frame rather than jumping to it. |
+| Leaving the ground | Jumping, walking or running off, and dropping through a platform all **freeze the bottom point** (the rest of the diamond still follows the bones) for 10 frames, so it stays at the feet level it had on the ground. A different path (being launched) freezes it for 5. |
+| Drop through | A **downward flick** while standing on a pass-through platform: airborne, horizontal speed clamped to air speed, a small downward speed, that platform **ignored** until the fighter is clear of it, and the bottom point frozen as above. |
+
+**Where our engine differed** (fixed by the tasks T-624 to T-629):
+
+1. ~~Our airborne ECB bottom could go below the feet; the drop used a
+   negative bottom.~~ Fixed in T-624: `bottom ≥ 0`, the drop skips the
+   platform.
+2. ~~We switched to the air shape at once on leaving the ground.~~ Fixed in
+   T-624: the bottom point stays frozen for 10 frames.
+3. ~~Our lock froze the whole diamond.~~ Fixed in T-624: only the bottom
+   point. (Melee also eases the ECB toward its target each frame; ours
+   snaps. That matters once shapes come from animations, T-623.)
+4. ~~No jumpsquat, short hop, fast fall, dash, run brake, teeter or
+   landing lag.~~ Added in T-625 to T-629 (`fighter_sim::Action`).
+5. ~~Ground speed snapped.~~ Speeds now accelerate, and slide with traction.
+6. ~~Air: momentum kept with no input and while holding a running jump;
+   double jump kept momentum.~~ Air friction, the clamp to air speed when
+   the jump state ends (`jump_frames`, ~a full jump's flight, standing in
+   for Melee's jump animation; until then a running jump keeps its extra
+   speed, decaying by air friction), and the double jump replaces horizontal speed.
+7. Walking and running differ by a held modifier (D12), not by flick vs
+   push. Keyboards and D-pads can't push gently, so we keep the modifier and
+   treat a digital press as a flick (dash), the modifier as a push (walk).
+   As in Melee, only a **fresh** press dashes: a direction held from
+   before (landing, the end of a skid, a teeter) walks at full walk speed;
+   press it again to dash. On a stick a slow push walks and a flick dashes.
+   Reversing works through the **whole** dash (16 frames), so a dash dance
+   at a human tempo never turns into a run and its skid; and left and right
+   both held is **neutral**, except for its first 3 frames
+   (`movement::KEY_ROLL_FRAMES`), where the key pressed last wins
+   (`Fighter::last_dir`, `both_frames`), so rolling from one key to the
+   other turns cleanly instead of braking.
+8. Differences that remain: walking and standing turn instantly (Melee has
+   a short turn state), there is no crouch yet, so the drop through a
+   platform is a plain down press (Melee drops from a crouch or a flick),
+   and the ECB snaps to its new shape instead of easing (T-623).
+
+**Our movement states** (`fighter_sim::Action`) and their clips: Idle
+(`idle`), Walk (`walk_inplace` while speeding up, `walk_fast_inplace` at
+full walking speed, switched in step as Melee switches its walks), Dash (`dash`), Run (`run_inplace`), RunBrake
+and RunTurn (`skid`), JumpSquat (the start of `jump`), Jump and Fall
+(`jump`, by vertical speed), Landing (the end of `jump`), Teeter
+(`teeter`). The view picks the clip from the action; nothing in the
+simulation depends on animation.
 
 ## Validation (GDD §5.3)
 

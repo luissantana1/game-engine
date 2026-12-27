@@ -29,7 +29,7 @@ Everything lives in this skill folder:
 | `scripts/validate.js` | Khronos glTF validator |
 | `scripts/check_states.py` | Validates a `<name>.states.json` state machine against its .glb |
 | `engine/` | Engine side: `ENGINE_INTEGRATION.md` (asset contract, events, states format), Rust runtime crate `n64_anim/`, Vulkan shaders |
-| `animations/` | Shared clips (`idle.json`, `walk.json`). Add new clips here. |
+| `animations/` | Shared clips (`idle.json`, `walk.json`, `walk_fast.json`, `run.json`, `dash.json`, `skid.json`, `teeter.json`, `jump.json`, `chop.json`). Add new clips here. |
 | `examples/` | Worked characters: `explorer.*` (basic) and `farmer/` (straw hat, plaid tiled shirt, held machete), `fisherman/` (bucket hat, striped tiled shirt, rubber boots, held rod) |
 
 Start every new character by reading `examples/explorer.sculta`,
@@ -258,7 +258,9 @@ Animation craft for this style:
 - Exaggerate: 20-35 degree limb swings, clear silhouettes, a hip bob of 1-2 cm.
 - Respect joint limits: knees and elbows bend one way only (shin +X, forearm -X), 0-120 degrees.
 - Feet must not slide or sink while planted. Check the side view across frames.
-- Typical clip set: idle (2 s loop), walk (1 s loop), run (0.6 s loop),
+- Typical clip set: idle (2 s loop), walk (1 s loop), walk_fast (0.5 s loop, 1.05 m: the walk at full speed), run (0.4 s loop, see `animations/run.json`),
+  dash (0.2 s one-shot ending on the run's first contact pose), skid (0.3 s, brake/turn),
+  teeter (0.8 s loop at platform edges),
   jump (start, loop, land), attack (0.5 s), hit (0.3 s), death (1 s, no loop).
 - One-shot clips (`"loop": false`) start and end at rest (all zeros) and list
   every bone they move in the first and last keys, so they blend into idle.

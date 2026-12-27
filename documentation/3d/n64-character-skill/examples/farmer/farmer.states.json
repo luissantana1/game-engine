@@ -5,26 +5,59 @@
   "parameters": {
     "speed": "float",
     "attack": "trigger",
-    "jump": "trigger"
+    "jump": "trigger",
+    "dash": "trigger",
+    "brake": "trigger",
+    "edge": "bool"
   },
   "default": "idle",
   "states": {
     "idle": {"clip": "idle"},
     "walk": {"clip": "walk_inplace", "rate_param": "speed", "reference_speed": 0.62, "rate_min": 0.6, "rate_max": 1.8},
+    "walk_fast": {"clip": "walk_fast_inplace", "rate_param": "speed", "reference_speed": 2.1, "rate_min": 0.6, "rate_max": 1.5},
+    "run": {"clip": "run_inplace", "rate_param": "speed", "reference_speed": 3.5, "rate_min": 0.6, "rate_max": 1.6},
     "chop": {"clip": "chop"},
-    "jump": {"clip": "jump"}
+    "jump": {"clip": "jump"},
+    "dash": {"clip": "dash"},
+    "skid": {"clip": "skid"},
+    "teeter": {"clip": "teeter"}
   },
   "transitions": [
     {"from": ["idle", "walk"], "to": "jump", "when": "jump", "blend": 0.06},
     {"from": ["idle", "walk"], "to": "chop", "when": "attack", "blend": 0.08},
     {"from": "idle", "to": "walk", "when": "speed > 0.1", "blend": 0.15},
     {"from": "walk", "to": "idle", "when": "speed <= 0.1", "blend": 0.2},
-
+    {"from": "walk", "to": "run", "when": "speed > 2.8", "blend": 0.1},
+    {"from": "run", "to": "walk", "when": "speed <= 1.36", "blend": 0.15},
+    {"from": "run", "to": "idle", "when": "speed <= 0.1", "blend": 0.15},
+    {"from": "run", "to": "jump", "when": "jump", "blend": 0.06},
+    {"from": "run", "to": "chop", "when": "attack", "blend": 0.08},
     {"from": "chop", "to": "chop", "when": "attack", "after_event": "cancel_window", "blend": 0.08},
     {"from": "chop", "to": "walk", "when": "speed > 0.1", "after_event": "cancel_window", "blend": 0.15},
     {"from": "chop", "to": "idle", "when": "end", "blend": 0.12},
-
     {"from": "jump", "to": "walk", "when": "speed > 0.1", "after_event": "cancel_window", "blend": 0.15},
-    {"from": "jump", "to": "idle", "when": "end", "blend": 0.12}
+    {"from": "jump", "to": "idle", "when": "end", "blend": 0.12},
+    {"from": ["idle", "walk"], "to": "dash", "when": "dash", "blend": 0.04},
+    {"from": "dash", "to": "run", "when": "end && speed > 2.0", "blend": 0.05},
+    {"from": "dash", "to": "idle", "when": "end", "blend": 0.12},
+    {"from": "dash", "to": "jump", "when": "jump", "blend": 0.06},
+    {"from": "run", "to": "skid", "when": "brake", "blend": 0.06},
+    {"from": "skid", "to": "dash", "when": "dash", "blend": 0.05},
+    {"from": "skid", "to": "jump", "when": "jump", "blend": 0.06},
+    {"from": "skid", "to": "idle", "when": "end && speed <= 0.1", "blend": 0.15},
+    {"from": "skid", "to": "run", "when": "end && speed > 2.0", "blend": 0.1},
+    {"from": ["idle", "walk"], "to": "teeter", "when": "edge", "blend": 0.1},
+    {"from": "teeter", "to": "idle", "when": "!edge", "blend": 0.1},
+    {"from": "teeter", "to": "jump", "when": "jump", "blend": 0.06},
+    {"from": "teeter", "to": "dash", "when": "dash", "blend": 0.04},
+    {"from": "walk", "to": "walk_fast", "when": "speed > 1.36", "blend": 0.12},
+    {"from": "walk_fast", "to": "walk", "when": "speed <= 1.36", "blend": 0.12},
+    {"from": "walk_fast", "to": "run", "when": "speed > 2.8", "blend": 0.1},
+    {"from": "run", "to": "walk_fast", "when": "speed <= 2.8", "blend": 0.12},
+    {"from": "walk_fast", "to": "idle", "when": "speed <= 0.1", "blend": 0.2},
+    {"from": "walk_fast", "to": "jump", "when": "jump", "blend": 0.06},
+    {"from": "walk_fast", "to": "chop", "when": "attack", "blend": 0.08},
+    {"from": "walk_fast", "to": "dash", "when": "dash", "blend": 0.04},
+    {"from": "walk_fast", "to": "teeter", "when": "edge", "blend": 0.1}
   ]
 }

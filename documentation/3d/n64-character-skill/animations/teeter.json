@@ -1,0 +1,302 @@
+{
+ "name": "teeter",
+ "fps": 30,
+ "duration": 0.8,
+ "loop": true,
+ "comment": "Teeter at a platform edge (Melee's Ottotto): the body rocks over the drop while both arms windmill to regain balance.",
+ "keys": [
+  {
+   "t": 0.0,
+   "rot": {
+    "upperarm_l": [
+     -60,
+     0,
+     20
+    ],
+    "upperarm_r": [
+     120,
+     0,
+     -20
+    ],
+    "forearm_l": [
+     -20,
+     0,
+     0
+    ],
+    "forearm_r": [
+     -20,
+     0,
+     0
+    ],
+    "spine": [
+     30,
+     0,
+     0
+    ],
+    "head": [
+     -18.0,
+     0,
+     0
+    ],
+    "thigh_l": [
+     -8,
+     0,
+     0
+    ],
+    "shin_l": [
+     12,
+     0,
+     0
+    ],
+    "foot_l": [
+     -4,
+     0,
+     0
+    ],
+    "thigh_r": [
+     -8,
+     0,
+     0
+    ],
+    "shin_r": [
+     12,
+     0,
+     0
+    ],
+    "foot_r": [
+     -4,
+     0,
+     0
+    ]
+   },
+   "move": {
+    "hips": [
+     0,
+     -0.02,
+     0
+    ]
+   },
+   "ease": "linear",
+   "comment": "leaning out over the edge, arms windmilling backwards (90 degrees per key, always the same way round)"
+  },
+  {
+   "t": 0.2,
+   "rot": {
+    "upperarm_l": [
+     -150,
+     0,
+     20
+    ],
+    "upperarm_r": [
+     30,
+     0,
+     -20
+    ],
+    "forearm_l": [
+     -20,
+     0,
+     0
+    ],
+    "forearm_r": [
+     -20,
+     0,
+     0
+    ],
+    "spine": [
+     18,
+     0,
+     0
+    ],
+    "head": [
+     -10.799999999999999,
+     0,
+     0
+    ],
+    "thigh_l": [
+     -8,
+     0,
+     0
+    ],
+    "shin_l": [
+     12,
+     0,
+     0
+    ],
+    "foot_l": [
+     -4,
+     0,
+     0
+    ],
+    "thigh_r": [
+     -8,
+     0,
+     0
+    ],
+    "shin_r": [
+     12,
+     0,
+     0
+    ],
+    "foot_r": [
+     -4,
+     0,
+     0
+    ]
+   },
+   "move": {
+    "hips": [
+     0,
+     0.0,
+     0
+    ]
+   },
+   "ease": "linear"
+  },
+  {
+   "t": 0.4,
+   "rot": {
+    "upperarm_l": [
+     -240,
+     0,
+     20
+    ],
+    "upperarm_r": [
+     -60,
+     0,
+     -20
+    ],
+    "forearm_l": [
+     -20,
+     0,
+     0
+    ],
+    "forearm_r": [
+     -20,
+     0,
+     0
+    ],
+    "spine": [
+     30,
+     0,
+     0
+    ],
+    "head": [
+     -18.0,
+     0,
+     0
+    ],
+    "thigh_l": [
+     -8,
+     0,
+     0
+    ],
+    "shin_l": [
+     12,
+     0,
+     0
+    ],
+    "foot_l": [
+     -4,
+     0,
+     0
+    ],
+    "thigh_r": [
+     -8,
+     0,
+     0
+    ],
+    "shin_r": [
+     12,
+     0,
+     0
+    ],
+    "foot_r": [
+     -4,
+     0,
+     0
+    ]
+   },
+   "move": {
+    "hips": [
+     0,
+     -0.02,
+     0
+    ]
+   },
+   "ease": "linear"
+  },
+  {
+   "t": 0.6,
+   "rot": {
+    "upperarm_l": [
+     -330,
+     0,
+     20
+    ],
+    "upperarm_r": [
+     -150,
+     0,
+     -20
+    ],
+    "forearm_l": [
+     -20,
+     0,
+     0
+    ],
+    "forearm_r": [
+     -20,
+     0,
+     0
+    ],
+    "spine": [
+     18,
+     0,
+     0
+    ],
+    "head": [
+     -10.799999999999999,
+     0,
+     0
+    ],
+    "thigh_l": [
+     -8,
+     0,
+     0
+    ],
+    "shin_l": [
+     12,
+     0,
+     0
+    ],
+    "foot_l": [
+     -4,
+     0,
+     0
+    ],
+    "thigh_r": [
+     -8,
+     0,
+     0
+    ],
+    "shin_r": [
+     12,
+     0,
+     0
+    ],
+    "foot_r": [
+     -4,
+     0,
+     0
+    ]
+   },
+   "move": {
+    "hips": [
+     0,
+     0.0,
+     0
+    ]
+   },
+   "ease": "linear"
+  }
+ ]
+}

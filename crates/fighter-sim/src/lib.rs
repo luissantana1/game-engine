@@ -12,7 +12,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod action;
 pub mod defaults;
+pub mod ecb;
 pub mod fx;
 pub mod math;
 pub mod movement;
@@ -21,7 +23,11 @@ pub mod stage;
 pub mod state;
 mod trig_table;
 
-pub use defaults::{CharacterDef, StageDef, default_character, default_stage};
+pub use action::Action;
+pub use defaults::{
+    CharacterDef, Platform, PlatformKind, StageDef, default_character, default_stage,
+};
+pub use ecb::Ecb;
 pub use fx::{Fx, Vec2Fx};
 pub use math::{Aabb, Facing, cos_deg, sin_deg};
 pub use sim::{Rules, add_systems, player_buttons, spawn_match, step};

@@ -175,5 +175,6 @@ D, E ──► H
 ## References
 
 - GDD and source docs listed at the top of the spec
+- Melee mechanics reference (rules only, restated in the spec; no code or data copied): [doldecomp/melee](https://github.com/doldecomp/melee), `src/melee/ft/` and `src/melee/mp/mpcoll.c`
 - Existing rollback stack: `crates/rollback-net/src/{ggrs_session,simulation,registry,schedule}.rs`
 - ECS snapshot and checksum: `crates/ecs-core/src/{snapshot,hash}.rs`

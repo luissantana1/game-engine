@@ -7,6 +7,14 @@ pub const INPUT_LEFT: u8 = 1 << 2;
 pub const INPUT_RIGHT: u8 = 1 << 3;
 pub const INPUT_ATTACK: u8 = 1 << 4;
 pub const INPUT_JUMP: u8 = 1 << 5;
+/// Walk modifier: held with left/right, the fighter walks instead of
+/// running (like a light stick tilt). Keyboard: Left Shift (player 1),
+/// `/` (player 2); gamepad: light stick tilt or the left shoulder.
+pub const INPUT_WALK: u8 = 1 << 6;
+/// Down was **flicked**, not slowly pushed: set with [`INPUT_DOWN`] while
+/// the stick stays down after a quick flick, as Melee requires for a fast
+/// fall. Keys and the D-pad are digital, so they always flick.
+pub const INPUT_DOWN_FLICK: u8 = 1 << 7;
 
 /// Old name of [`INPUT_ATTACK`].
 #[deprecated(note = "use INPUT_ATTACK")]
@@ -88,8 +96,15 @@ mod tests {
 
     #[test]
     fn test_bits_are_distinct() {
-        let all = INPUT_UP | INPUT_DOWN | INPUT_LEFT | INPUT_RIGHT | INPUT_ATTACK | INPUT_JUMP;
-        assert_eq!(all, 0x3F);
+        let all = INPUT_UP
+            | INPUT_DOWN
+            | INPUT_LEFT
+            | INPUT_RIGHT
+            | INPUT_ATTACK
+            | INPUT_JUMP
+            | INPUT_WALK
+            | INPUT_DOWN_FLICK;
+        assert_eq!(all, 0xFF);
     }
 
     #[test]

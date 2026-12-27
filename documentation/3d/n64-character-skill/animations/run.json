@@ -1,0 +1,27 @@
+{
+ "name": "run",
+ "fps": 30,
+ "duration": 0.4,
+ "loop": true,
+ "comment": "Snappy N64 run: forward lean, arms bent ~80 degrees pumping opposite the legs, back leg tucks high in the flight frame. Half a cycle is authored and mirrored. Travel 1.4 m per cycle = 3.5 m/s at rate 1.",
+ "events": [{"t": 0.0, "name": "footstep_l"}, {"t": 0.2, "name": "footstep_r"}],
+ "keys": [
+  {"t": 0.0, "comment": "contact: left foot reaches forward, right leg pushes off behind",
+   "rot": {"thigh_l": [-40, 0, 0], "shin_l": [15, 0, 0], "foot_l": [-10, 0, 0],
+           "thigh_r": [35, 0, 0], "shin_r": [40, 0, 0], "foot_r": [25, 0, 0],
+           "upperarm_l": [40, 0, 6], "forearm_l": [-70, 0, 0],
+           "upperarm_r": [-40, 0, -6], "forearm_r": [-85, 0, 0],
+           "hips": [0, -8, 0], "spine": [14, 10, 0], "head": [-10, -2, 0]},
+   "move": {"hips": [0, -0.02, 0], "root": [0, 0, 0]}, "ease": "out"},
+  {"t": 0.1, "comment": "flight: right leg tucks high and swings through, arms pass the body",
+   "rot": {"thigh_l": [10, 0, 0], "shin_l": [20, 0, 0], "foot_l": [5, 0, 0],
+           "thigh_r": [-45, 0, 0], "shin_r": [95, 0, 0], "foot_r": [-5, 0, 0],
+           "upperarm_l": [0, 0, 6], "forearm_l": [-80, 0, 0],
+           "upperarm_r": [0, 0, -6], "forearm_r": [-80, 0, 0],
+           "hips": [0, 0, 0], "spine": [14, 0, 0], "head": [-10, 0, 0]},
+   "move": {"hips": [0, 0.03, 0]}, "ease": "in"},
+  {"t": 0.2, "mirror": 0, "ease": "out"},
+  {"t": 0.3, "mirror": 1, "ease": "in"},
+  {"t": 0.4, "move": {"root": [0, 0, 1.4]}}
+ ]
+}
