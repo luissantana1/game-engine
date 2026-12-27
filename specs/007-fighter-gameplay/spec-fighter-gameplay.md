@@ -219,6 +219,26 @@ iterating fighters in ascending `player` order:
    remains, the match is `Finished`.
 8. **End of frame**: `prev_buttons = buttons`; `MatchState.frame += 1`.
 
+### Attacks as built (T-621, T-622)
+
+- `Action::Attack { mv }` on the ground, `Action::Aerial { mv }` in the air.
+  The frame of the press is startup frame 0; the first active frame is
+  `action_frame == startup`; the fighter can act again on frame
+  `startup + active + recovery`. No input buffer.
+- An attack starts from any ground state except the jumpsquat, landing lag
+  and another attack (so also from a dash, run or skid, sliding by
+  traction), and from a jump or fall. It wins over a jump pressed on the
+  same frame.
+- Move choice: held up or down, then a side, then neutral. If the character
+  has none of those for the ground (or the air), its first move for it.
+- Ground attacks take no movement input and turn to a held side at the
+  start. Sliding off an edge cancels them into a fall.
+- Aerials keep gravity, drift, fast fall and a running jump's momentum, but
+  can't jump or turn. Landing cuts them into `MoveDef::landing_lag`.
+- `attack_id` is counted per fighter (`Fighter::attack_id`) instead of
+  `MatchState::next_attack_id`: with `player` it is just as unique, and
+  fighters stay independent. `hit_mask` comes with hits (T-632).
+
 ### Environmental collision box
 
 The ECB is a diamond: `bottom` and `top` points straight above the position

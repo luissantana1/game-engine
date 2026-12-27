@@ -11,7 +11,9 @@
 
 use ecs_core::EntityId;
 use ecs_core::world::World;
-use fighter_sim::{Action, Facing, Fighter, PlatformKind, Rules, StageDef};
+use fighter_sim::{
+    Action, CharacterDef, Facing, Fighter, MoveDef, MovePhase, PlatformKind, Rules, StageDef,
+};
 use rend3::Renderer;
 use rend3::mesh::{MeshData, Vertex};
 use rend3::renderer::Renderable;
@@ -218,6 +220,63 @@ impl JumpTimes {
     }
 }
 
+/// The clip a move is drawn with, by the move's name.
+fn move_clip(name: &str) -> &'static str {
+    match name {
+        "forward_attack" => "chop",
+        "up_air" => "up_air",
+        _ => "jab",
+    }
+}
+
+/// One move's clip and the times that split it into startup, active and
+/// recovery, from the clip's `hit` and `cancel_window` events.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AttackClip {
+    clip: &'static str,
+    hit: f32,
+    active_end: f32,
+    end: f32,
+}
+
+impl AttackClip {
+    /// One per move, in the order of `CharacterDef::moves`; `None` where
+    /// the model lacks the clip.
+    fn for_moves(view: &World, root: EntityId, c: &CharacterDef) -> Vec<Option<AttackClip>> {
+        let comp = view.get::<SkeletalMeshComponent>(root);
+        c.moves
+            .iter()
+            .map(|m| {
+                let name = move_clip(&m.name);
+                let clip = comp?.clips.iter().find(|c| c.name == name)?;
+                let hit = clip.event_time("hit").unwrap_or(clip.duration * 0.3);
+                let active_end = clip.event_time("cancel_window").unwrap_or(hit);
+                Some(AttackClip {
+                    clip: name,
+                    hit,
+                    active_end: active_end.max(hit),
+                    end: clip.duration,
+                })
+            })
+            .collect()
+    }
+
+    /// Clip time for a frame of the move. Each part of the clip is
+    /// stretched over the same part of the move, so the hit pose shows on
+    /// the first active frame whatever the frame data says.
+    fn time(&self, m: &MoveDef, frame: u16) -> f32 {
+        let (start, len, from, to) = match m.phase(frame) {
+            Some(MovePhase::Startup) => (0, m.startup, 0.0, self.hit),
+            Some(MovePhase::Active) => (m.startup, m.active, self.hit, self.active_end),
+            Some(MovePhase::Recovery) => {
+                (m.startup + m.active, m.recovery, self.active_end, self.end)
+            }
+            None => return self.end,
+        };
+        from + (to - from) * (frame - start) as f32 / len.max(1) as f32
+    }
+}
+
 /// Simulation frames per second (velocities are per frame).
 const SIM_HZ: f32 = 60.0;
 
@@ -269,6 +328,7 @@ struct Avatar {
     fighter: EntityId,
     character: SpawnedCharacter,
     jump: Option<JumpTimes>,
+    attacks: Vec<Option<AttackClip>>,
     state: AvatarState,
     /// `--debug-ecb`: the four outline edges, bottom→right→top→left.
     ecb_edges: Option<[EntityId; 4]>,
@@ -299,10 +359,18 @@ fn pick_clip(
     f: &Fighter,
     s: &mut AvatarState,
     jump: Option<JumpTimes>,
+    attacks: &[Option<AttackClip>],
     speed: f32,
     dt: f32,
-    c: &fighter_sim::CharacterDef,
+    c: &CharacterDef,
 ) -> (&'static str, f32) {
+    if let Some(m) = fighter_sim::attack::current(f, c)
+        && let Some(mv) = f.action.move_index()
+        && let Some(Some(a)) = attacks.get(mv as usize)
+    {
+        s.landing = None;
+        return (a.clip, a.time(m, f.action_frame));
+    }
     // Ground gaits keep the planted foot still: the stride advances with
     // the distance travelled.
     let gait = match f.action {
@@ -440,6 +508,7 @@ impl FighterMode {
                 c.auto_cycle = false;
             }
             let jump = JumpTimes::from_view(&view, character.root);
+            let attacks = AttackClip::for_moves(&view, character.root, &rules.character);
             let ecb_edges = edge_mesh.map(|mesh| {
                 [(); 4].map(|_| {
                     let e = view.spawn(());
@@ -460,6 +529,7 @@ impl FighterMode {
                 fighter,
                 character,
                 jump,
+                attacks,
                 state: AvatarState::default(),
                 ecb_edges,
             });
@@ -505,8 +575,8 @@ impl FighterMode {
     }
 
     /// Update the view from the simulation: positions, facing, animation.
-    /// Returns the sounds to play (jumps, landings, dashes and fast falls). `dt` is the real
-    /// time since the last call, for idle and walk playback.
+    /// Returns the sounds to play (jumps, landings, dashes, fast falls
+    /// and attacks). `dt` is the real time since the last call, for idle and walk playback.
     pub fn present(&mut self, dt: f32) -> Vec<&'static str> {
         let mut sounds = Vec::new();
         let rules = self.rules.clone();
@@ -537,11 +607,22 @@ impl FighterMode {
                 if f.fast_falling && !last.fast_falling {
                     sounds.push("fast_fall");
                 }
+                if f.attack_id != last.attack_id {
+                    sounds.push("attack");
+                }
             }
             s.last = Some(f);
 
             let speed = f.velocity.x.to_f32().abs() * SIM_HZ; // m/s
-            let (clip, time) = pick_clip(&f, s, avatar.jump, speed, dt, &rules.character);
+            let (clip, time) = pick_clip(
+                &f,
+                s,
+                avatar.jump,
+                &avatar.attacks,
+                speed,
+                dt,
+                &rules.character,
+            );
             let view = &mut self.view;
             if let Some(c) = view.get_mut::<SkeletalMeshComponent>(avatar.character.root) {
                 if c.current().is_none_or(|cur| cur.name != clip) {
@@ -610,6 +691,14 @@ impl FighterMode {
         bone_matrices_system(&mut self.view, 0.0)
     }
 
+    /// The move in progress and its phase, e.g. ` jab Startup 2`.
+    fn move_status(&self, f: &Fighter) -> String {
+        fighter_sim::attack::current(f, &self.rules.character)
+            .and_then(|m| Some((m, m.phase(f.action_frame)?)))
+            .map(|(m, phase)| format!(" {} {phase:?} {}", m.name, f.action_frame))
+            .unwrap_or_default()
+    }
+
     /// One line per player for the debug overlay.
     pub fn status(&self) -> Vec<String> {
         let mut lines = vec![format!(
@@ -620,12 +709,13 @@ impl FighterMode {
         for a in &self.avatars {
             if let Some(f) = self.fighter(a.fighter) {
                 lines.push(format!(
-                    "P{} x {:.2} y {:.2} {} jumps {}",
+                    "P{} x {:.2} y {:.2} {} jumps {}{}",
                     a.player + 1,
                     f.position.x.to_f32(),
                     f.position.y.to_f32(),
                     if f.grounded { "ground" } else { "air" },
-                    f.jumps_left
+                    f.jumps_left,
+                    self.move_status(&f)
                 ));
             }
         }
@@ -697,7 +787,7 @@ mod tests {
                 ..Default::default()
             };
             let mut s = AvatarState::default();
-            pick_clip(&f, &mut s, None, 1.0, 0.016, &c)
+            pick_clip(&f, &mut s, None, &[], 1.0, 0.016, &c)
         };
         // `clip` walks at 1 m/s: the slow walk.
         assert_eq!(clip(Action::Walk, 3).0, WALK.clip);
@@ -713,6 +803,47 @@ mod tests {
         for (g, v) in [(WALK_FAST, walk), (RUN, run)] {
             let rate = v / g.metres_per_cycle * g.seconds_per_cycle;
             assert!((0.6..=2.0).contains(&rate), "{} plays at {rate}x", g.clip);
+        }
+    }
+
+    #[test]
+    fn attack_clips_are_retimed_to_the_frame_data() {
+        let c = fighter_sim::default_character();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/characters/farmer/farmer.glb"
+        );
+        let clips = rend3::gltf_loader::load_gltf_scene(path)
+            .unwrap()
+            .skeletal_data
+            .unwrap()
+            .clips;
+        for (mv, m) in c.moves.iter().enumerate() {
+            let clip = clips.iter().find(|k| k.name == move_clip(&m.name)).unwrap();
+            let a = AttackClip {
+                clip: move_clip(&m.name),
+                hit: clip.event_time("hit").unwrap(),
+                active_end: clip.event_time("cancel_window").unwrap(),
+                end: clip.duration,
+            };
+            let at = |frame| a.time(m, frame);
+            assert_eq!(at(0), 0.0);
+            assert!((at(m.startup) - a.hit).abs() < 1e-6, "{} hit pose", m.name);
+            assert!((at(m.startup + m.active) - a.active_end).abs() < 1e-6);
+            assert_eq!(at(m.total()), a.end);
+            assert!((1..=m.total()).all(|n| at(n) > at(n - 1)), "never stalls");
+
+            // And the fighter's action picks it.
+            let mut attacks = vec![None; c.moves.len()];
+            attacks[mv] = Some(a);
+            let f = Fighter {
+                action: Action::Attack { mv: mv as u8 },
+                action_frame: m.startup,
+                ..Default::default()
+            };
+            let mut s = AvatarState::default();
+            let picked = pick_clip(&f, &mut s, None, &attacks, 0.0, 0.016, &c);
+            assert_eq!(picked, (a.clip, at(m.startup)));
         }
     }
 

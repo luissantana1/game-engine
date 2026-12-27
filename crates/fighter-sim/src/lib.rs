@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod action;
+pub mod attack;
 pub mod defaults;
 pub mod ecb;
 pub mod fx;
@@ -24,6 +25,7 @@ pub mod state;
 mod trig_table;
 
 pub use action::Action;
+pub use attack::{MoveDef, MoveInput, MovePhase};
 pub use defaults::{
     CharacterDef, Platform, PlatformKind, StageDef, default_character, default_stage,
 };

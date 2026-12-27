@@ -31,8 +31,10 @@
 
 ## Phase C: Frame data and actions
 
-- [ ] T-621 [C] [007] `Action` state machine, `MoveDef` startup/active/recovery (`fighter-sim/src/action.rs`) → T-611
-- [ ] T-622 [C] [007] Attack start on press; move selection from stick + grounded; landing lag (`fighter-sim/src/action.rs`) → T-621, T-613
+- [x] T-621 [C] [007] `Action` state machine, `MoveDef` startup/active/recovery (`fighter-sim/src/action.rs`, `attack.rs`) → T-611
+  - Default moves: `jab` 3/3/10, `forward_attack` 10/4/18, `up_air` 5/4/15 (landing lag 8). Hitboxes join `MoveDef` in T-631.
+- [x] T-622 [C] [007] Attack start on press; move selection from stick + grounded; landing lag (`fighter-sim/src/attack.rs`, `movement.rs`, `stage.rs`) → T-621, T-613
+  - Drawn with new `jab` and `up_air` clips and the existing `chop`, retimed to the frame data from their `hit` and `cancel_window` events (`engine-core/src/fighter_mode.rs`).
 - [ ] T-623 [C] [007] Per-frame ECB for actions (D11): bake each clip's ECB from the bounding box of a fixed bone set (Melee uses six), padded to a minimum size and with the bottom clamped at ≥ 0, at 60 fps into `MoveDef::ecb` (offline tool, `Fx` output) → T-621, T-616
 - [x] T-624 [C] [007] ECB fixes from the Melee reference: airborne bottom never below the position; lock freezes only the bottom point; leaving the ground (jump, walk/run off, drop) freezes the bottom for 10 frames; drop-through ignores that platform instead of a negative bottom (`fighter-sim/src/stage.rs`, `ecb.rs`) → T-616
 - [x] T-625 [C] [007] Jumpsquat (`jumpsquat_frames`), short hop on release (`hop_velocity`), jump horizontal = ground × carry-over + stick boost, capped; double jump replaces horizontal speed (`fighter-sim/src/action.rs`, `movement.rs`) → T-621

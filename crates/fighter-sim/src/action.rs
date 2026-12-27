@@ -5,7 +5,6 @@
 use ecs_core::{StableHash, StableHasher};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
-#[repr(u8)]
 pub enum Action {
     /// Standing. Speed left over decays by traction.
     #[default]
@@ -34,6 +33,12 @@ pub enum Action {
     Landing,
     /// Wobbling at a platform edge that walking can't pass.
     Teeter,
+    /// A ground attack: no movement input, sliding by traction. `mv` is an
+    /// index into `CharacterDef::moves`.
+    Attack { mv: u8 },
+    /// An attack in the air: drift, gravity and fast fall go on; landing
+    /// cuts it short into the move's landing lag.
+    Aerial { mv: u8 },
 }
 
 impl Action {
@@ -41,7 +46,12 @@ impl Action {
     pub fn actionable_on_ground(self) -> bool {
         !matches!(
             self,
-            Action::JumpSquat | Action::Landing | Action::Jump | Action::Fall
+            Action::JumpSquat
+                | Action::Landing
+                | Action::Jump
+                | Action::Fall
+                | Action::Attack { .. }
+                | Action::Aerial { .. }
         )
     }
 
@@ -51,12 +61,35 @@ impl Action {
     }
 
     pub fn is_air(self) -> bool {
-        matches!(self, Action::Jump | Action::Fall)
+        matches!(self, Action::Jump | Action::Fall | Action::Aerial { .. })
+    }
+
+    /// The move being done, as an index into `CharacterDef::moves`.
+    pub fn move_index(self) -> Option<u8> {
+        match self {
+            Action::Attack { mv } | Action::Aerial { mv } => Some(mv),
+            _ => None,
+        }
     }
 }
 
 impl StableHash for Action {
     fn stable_hash(&self, h: &mut StableHasher) {
-        h.write_u8(*self as u8);
+        h.write_u8(match self {
+            Action::Idle => 0,
+            Action::Walk => 1,
+            Action::Dash => 2,
+            Action::Run => 3,
+            Action::RunBrake => 4,
+            Action::RunTurn => 5,
+            Action::JumpSquat => 6,
+            Action::Jump => 7,
+            Action::Fall => 8,
+            Action::Landing => 9,
+            Action::Teeter => 10,
+            Action::Attack { .. } => 11,
+            Action::Aerial { .. } => 12,
+        });
+        h.write_u8(self.move_index().unwrap_or(0));
     }
 }

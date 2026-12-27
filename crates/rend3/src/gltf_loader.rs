@@ -830,7 +830,9 @@ mod tests {
                 "skid",
                 "teeter",
                 "walk_fast",
-                "walk_fast_inplace"
+                "walk_fast_inplace",
+                "jab",
+                "up_air"
             ]
         );
         let run = &sk.clips[5];

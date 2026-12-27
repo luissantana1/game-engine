@@ -5,6 +5,7 @@
 use rollback_net::input::{INPUT_DOWN, INPUT_JUMP};
 
 use crate::action::Action;
+use crate::attack;
 use crate::defaults::{CharacterDef, Platform, PlatformKind, StageDef};
 use crate::fx::{Fx, Vec2Fx};
 use crate::math::Facing;
@@ -31,6 +32,10 @@ fn land(f: &mut Fighter, index: usize, platform: &Platform, c: &CharacterDef) {
     f.ecb_lock = 0;
     f.skip_platform = 0;
     f.fast_falling = false;
+    f.landing_lag = match (f.action, attack::current(f, c)) {
+        (Action::Aerial { .. }, Some(m)) => m.landing_lag,
+        _ => c.landing_lag_frames,
+    };
     movement::set_action(f, Action::Landing);
 }
 

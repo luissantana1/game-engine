@@ -29,7 +29,7 @@ Everything lives in this skill folder:
 | `scripts/validate.js` | Khronos glTF validator |
 | `scripts/check_states.py` | Validates a `<name>.states.json` state machine against its .glb |
 | `engine/` | Engine side: `ENGINE_INTEGRATION.md` (asset contract, events, states format), Rust runtime crate `n64_anim/`, Vulkan shaders |
-| `animations/` | Shared clips (`idle.json`, `walk.json`, `walk_fast.json`, `run.json`, `dash.json`, `skid.json`, `teeter.json`, `jump.json`, `chop.json`). Add new clips here. |
+| `animations/` | Shared clips (`idle.json`, `walk.json`, `walk_fast.json`, `run.json`, `dash.json`, `skid.json`, `teeter.json`, `jump.json`, `chop.json`, `jab.json`, `up_air.json`). Add new clips here. |
 | `examples/` | Worked characters: `explorer.*` (basic) and `farmer/` (straw hat, plaid tiled shirt, held machete), `fisherman/` (bucket hat, striped tiled shirt, rubber boots, held rod) |
 
 Start every new character by reading `examples/explorer.sculta`,

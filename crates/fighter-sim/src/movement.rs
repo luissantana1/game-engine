@@ -1,11 +1,15 @@
 //! Movement: the Melee-style state machine of spec 007 ("Melee reference").
 //! Ground: idle, walk, dash (dash dance), run, run brake, run turn,
 //! jumpsquat, landing lag; air: jump, fall, double jump, drift with air
-//! friction, fast fall. Edges and platforms are in [`crate::stage`].
+//! friction, fast fall. Attacks ([`crate::attack`]) start and end here too.
+//! Edges and platforms are in [`crate::stage`].
 
-use rollback_net::input::{INPUT_DOWN_FLICK, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_WALK};
+use rollback_net::input::{
+    INPUT_ATTACK, INPUT_DOWN_FLICK, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_WALK,
+};
 
 use crate::action::Action;
+use crate::attack;
 use crate::defaults::CharacterDef;
 use crate::fx::Fx;
 use crate::math::Facing;
@@ -132,7 +136,7 @@ fn ground(f: &mut Fighter, dir: i32, buttons: u32, pressed: u32, c: &CharacterDe
     match f.action {
         Action::Landing => {
             friction(f, c);
-            if f.action_frame >= c.landing_lag_frames {
+            if f.action_frame >= f.landing_lag {
                 set_action(f, Action::Idle);
             }
             return;
@@ -145,7 +149,21 @@ fn ground(f: &mut Fighter, dir: i32, buttons: u32, pressed: u32, c: &CharacterDe
             }
             return;
         }
+        Action::Attack { .. } => {
+            if !attack::finished(f, c) {
+                friction(f, c);
+                return;
+            }
+            // Over: free to act on this very frame.
+            set_action(f, Action::Idle);
+        }
         _ => {}
+    }
+
+    // Attacks win over a jump pressed on the same frame.
+    if pressed & INPUT_ATTACK as u32 != 0 && attack::start(f, dir, buttons, c) {
+        friction(f, c);
+        return;
     }
 
     if pressed & INPUT_JUMP as u32 != 0 {
@@ -251,8 +269,16 @@ fn ground(f: &mut Fighter, dir: i32, buttons: u32, pressed: u32, c: &CharacterDe
     }
 }
 
-fn air(f: &mut Fighter, dir: i32, pressed: u32, c: &CharacterDef) {
-    if pressed & INPUT_JUMP as u32 != 0 && f.jumps_left > 0 {
+fn air(f: &mut Fighter, dir: i32, buttons: u32, pressed: u32, c: &CharacterDef) {
+    if matches!(f.action, Action::Aerial { .. }) && attack::finished(f, c) {
+        enter_fall(f, c);
+    }
+    if matches!(f.action, Action::Aerial { .. })
+        || (pressed & INPUT_ATTACK as u32 != 0 && attack::start(f, dir, buttons, c))
+    {
+        // Attacking: no jump, but gravity, drift and fast fall below go on,
+        // and a running jump keeps its momentum until the attack ends.
+    } else if pressed & INPUT_JUMP as u32 != 0 && f.jumps_left > 0 {
         // Air jump: new upward speed, and the held direction *replaces* the
         // old horizontal momentum.
         f.velocity.y = c.double_jump_velocity;
@@ -317,7 +343,7 @@ pub fn apply(f: &mut Fighter, buttons: u32, pressed: u32, c: &CharacterDef) {
     if f.grounded {
         ground(f, dir, buttons, pressed, c);
     } else {
-        air(f, dir, pressed, c);
+        air(f, dir, buttons, pressed, c);
     }
 
     f.position += f.velocity;

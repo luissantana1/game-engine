@@ -27,6 +27,12 @@ pub struct Fighter {
     pub action: Action,
     /// Frames since `action` started (0 on its first frame).
     pub action_frame: u16,
+    /// Counts this fighter's attacks, so each one can be told apart from
+    /// the last (with `player`, unique in the match).
+    pub attack_id: u32,
+    /// Frames the current landing lasts: the character's normal lag, or
+    /// the move's when an aerial was cut short.
+    pub landing_lag: u16,
     /// Fast falling: falls at `fast_fall_speed` until it lands or jumps.
     pub fast_falling: bool,
     /// Frames since down was flicked, while it is still held (0 on the
@@ -65,6 +71,8 @@ impl StableHash for Fighter {
         h.write_u8(self.jumps_left);
         self.action.stable_hash(h);
         h.write_u16(self.action_frame);
+        h.write_u32(self.attack_id);
+        h.write_u16(self.landing_lag);
         h.write_u8(self.fast_falling as u8);
         h.write_u8(self.down_flick_frames);
         h.write_u8(self.last_dir as u8);

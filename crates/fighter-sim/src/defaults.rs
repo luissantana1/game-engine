@@ -5,6 +5,7 @@
 //! Units: 1 = one metre (about a character's height). Speeds are per frame
 //! at 60 frames per second, so 3 m/s is 0.05.
 
+use crate::attack::{MoveDef, MoveInput};
 use crate::ecb::Ecb;
 use crate::fx::{Fx, Vec2Fx};
 use crate::math::Aabb;
@@ -90,6 +91,8 @@ pub struct CharacterDef {
     pub airborne_lock_frames: u8,
     /// Downward speed given by dropping through a platform, per frame.
     pub drop_speed: Fx,
+    /// Attacks; `Action::Attack` and `Action::Aerial` index into this.
+    pub moves: Vec<MoveDef>,
 }
 
 /// What collides with a platform.
@@ -195,6 +198,38 @@ pub fn default_character() -> CharacterDef {
         },
         airborne_lock_frames: 10,
         drop_speed: r(1, 50), // 0.02 per frame
+        moves: vec![
+            // Quick poke: 16 frames (0.27 s).
+            MoveDef {
+                name: "jab".into(),
+                input: MoveInput::Neutral,
+                aerial: false,
+                startup: 3,
+                active: 3,
+                recovery: 10,
+                landing_lag: 0,
+            },
+            // Big swing: 32 frames (0.53 s), slides when used from a run.
+            MoveDef {
+                name: "forward_attack".into(),
+                input: MoveInput::Forward,
+                aerial: false,
+                startup: 10,
+                active: 4,
+                recovery: 18,
+                landing_lag: 0,
+            },
+            // Overhead swing: 24 frames (0.4 s), just fits a short hop.
+            MoveDef {
+                name: "up_air".into(),
+                input: MoveInput::Up,
+                aerial: true,
+                startup: 5,
+                active: 4,
+                recovery: 15,
+                landing_lag: 8,
+            },
+        ],
     }
 }
 

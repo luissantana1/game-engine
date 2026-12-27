@@ -116,7 +116,12 @@ flick, as in Melee; a slow push doesn't), and landings have a short lag.
 Falling out of the arena respawns. The stage has three wooden pass-through platforms: jump
 up through them, and press down while standing on one to drop through.
 Collision with the stage uses a Melee-style diamond (the ECB, spec 007 D11);
-add `--debug-ecb` to see it. Attacks come with Phase C.
+add `--debug-ecb` to see it.
+Attack jabs; with a side held (also while running) it is a forward attack
+that turns to that side; in the air it is an up-air, the only aerial so far.
+Ground attacks stop you moving, and landing during an aerial cuts it into its
+own landing lag. Attacks have startup, active and recovery frames
+(`crates/fighter-sim/src/defaults.rs`) but don't hit anyone until Phase D.
 
 Any controller SDL3 knows works (Xbox, PlayStation, Switch Pro and many
 more), and can be plugged in while the engine runs. Keyboard and gamepad
@@ -167,7 +172,7 @@ no hardware. A few tests that need a real GPU are `#[ignore]`d; run them with
 | `crates/engine-core` | The game binary: window, main loop, game systems, character loading (`characters.rs`), the `--fighter` mode (`fighter_mode.rs`), gamepads and audio through SDL3 (`platform/`), CLI |
 | `crates/rend3` | Vulkan renderer (vulkanalia): PBR and N64 material shading, GPU skinning, shadows, Forward+ light culling, glTF loader, ImGui overlay. Shaders in `shaders/` |
 | `crates/ecs-core` | Archetype ECS with snapshot/restore and deterministic checksums (`StableHash`). No `unsafe` |
-| `crates/fighter-sim` | Fighter gameplay simulation (spec 007): fixed-point maths (`Fx`, Q16.16), whole-degree `sin`/`cos` from a table (`scripts/gen_trig_table.py`), boxes; fighter state, movement, jumps, and stage collision with a Melee-style diamond ECB (floors, walls, ceilings, pass-through platforms). No floats in game state, so every machine computes the same match |
+| `crates/fighter-sim` | Fighter gameplay simulation (spec 007): fixed-point maths (`Fx`, Q16.16), whole-degree `sin`/`cos` from a table (`scripts/gen_trig_table.py`), boxes; fighter state, movement, jumps, attack frame data, and stage collision with a Melee-style diamond ECB (floors, walls, ceilings, pass-through platforms). No floats in game state, so every machine computes the same match |
 | `crates/rollback-net` | Rollback: GGRS + Matchbox P2P session, local/sync-test session, input encoding, component registry, UDP transport |
 | `crates/animation` | Keyframe and skeletal animation (clips, blending, bone matrices) |
 | `crates/mod-loader` | Mod manifests, dependencies, enable/disable, asset overlay |
@@ -296,7 +301,9 @@ latest reconciliation log.
   (`specs/007-fighter-gameplay/`). Phases A and B are done: fixed-point
   maths, jump / attack inputs, and `--fighter` mode, where two players walk,
   jump, double jump and fall off a platform as the farmer and the fisherman.
-  **Next is Phase C:** attacks with frame data (startup, active, recovery).
+  Phase C has the Melee-style movement and attacks with frame data
+  (startup, active, recovery); its per-move ECB (T-623) is open.
+  **Next is Phase D:** hitboxes, damage and knockback.
 - **Open:** `--connect` ignores remote inputs (task T-413); a two-peer GGRS
   integration test; the remaining mod-system items (spec 006); CI wasm
   build, benchmarks and release packaging (Phase 5).
