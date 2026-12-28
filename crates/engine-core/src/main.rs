@@ -22,6 +22,8 @@ use engine_core::components::{Camera, RenderQueue, register_game_components};
 #[cfg(feature = "animation")]
 use engine_core::fighter_mode::{self, FighterMode};
 use engine_core::fps::FpsCounter;
+#[cfg(feature = "animation")]
+use engine_core::key_taps::KeyTaps;
 use engine_core::net::client::NetClient;
 use engine_core::platform::Platform;
 #[cfg(feature = "animation")]
@@ -34,8 +36,8 @@ use matchbox_socket::WebRtcSocketBuilder;
 use rollback_net::client::ClientEvent;
 use rollback_net::ggrs_session::GgrsGameSession;
 use rollback_net::input::{
-    INPUT_ATTACK, INPUT_DOWN, INPUT_DOWN_FLICK, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_UP,
-    INPUT_WALK, direction, pressed,
+    INPUT_ATTACK, INPUT_DOWN, INPUT_DOWN_FLICK, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_SHIELD,
+    INPUT_UP, INPUT_WALK, direction, pressed,
 };
 use rollback_net::input_buffer::FrameInputs;
 use rollback_net::peer::PlayerInput;
@@ -51,7 +53,7 @@ const HEIGHT: u32 = 600;
 /// Intel's `device_wait_idle` returns DEVICE_LOST.
 const RESIZE_DEBOUNCE_MS: u64 = 300;
 
-fn apply_bit(value: u32, bit: u8, set: bool) -> u32 {
+fn apply_bit(value: u32, bit: u16, set: bool) -> u32 {
     if set {
         value | bit as u32
     } else {
@@ -69,6 +71,9 @@ struct App {
     current_input: u32,
     /// Player 2's keyboard bits (`--fighter`: arrows, Right Ctrl, Right Shift).
     p2_input: u32,
+    /// Both keyboard halves, with quick taps kept for the simulation.
+    #[cfg(feature = "animation")]
+    key_taps: [KeyTaps; 2],
     /// `--fighter` mode: the two-player match.
     #[cfg(feature = "animation")]
     fighter: Option<FighterMode>,
@@ -165,6 +170,8 @@ struct App {
     /// the stale frame to keep ImGui state consistent and avoid
     /// the `g.FrameCountEnded != g.FrameCount` assertion abort.
     gui_frame_active: bool,
+    /// F3: the debug window.
+    show_debug: bool,
     /// Characters loaded onto the GPU in `resumed`, spawned into the world
     /// when the session starts.
     #[cfg(feature = "animation")]
@@ -182,6 +189,8 @@ impl App {
             net_client: None,
             current_input: 0,
             p2_input: 0,
+            #[cfg(feature = "animation")]
+            key_taps: Default::default(),
             #[cfg(feature = "animation")]
             fighter: None,
             frame_input: 0,
@@ -207,6 +216,7 @@ impl App {
             auto_exit_after_seconds: auto_exit,
             first_frame_time: None,
             gui_frame_active: false,
+            show_debug: false,
             #[cfg(feature = "animation")]
             characters: Vec::new(),
             last_gpu_time_ms: 0.0,
@@ -352,11 +362,7 @@ impl ApplicationHandler for App {
         let mut window_attrs = Window::default_attributes()
             .with_title(window_title)
             .with_inner_size(LogicalSize::new(WIDTH as f64, HEIGHT as f64))
-            // Always non-resizable: the Intel Iris Xe driver has
-            // broken resize handling that triggers DEVICE_LOST.
-            // The maximize button is disabled. Use --full-screen
-            // for borderless fullscreen instead.
-            .with_resizable(false);
+            .with_min_inner_size(LogicalSize::new(320.0, 240.0));
 
         if self.args.full_screen {
             // --full-screen: borderless fullscreen mode.
@@ -369,6 +375,14 @@ impl ApplicationHandler for App {
         // Mutated only to load characters (the `animation` feature).
         #[cfg_attr(not(feature = "animation"), allow(unused_mut))]
         let mut renderer = Renderer::new(&window, config).expect("Failed to create renderer");
+        // The Intel Iris Xe driver has broken resize handling that triggers
+        // DEVICE_LOST, so there the window keeps its size (no maximize
+        // button); --full-screen gives borderless full screen instead.
+        // (Made resizable and then fixed, because on Wayland the reverse has
+        // no effect.)
+        if renderer.is_intel_gpu() {
+            window.set_resizable(false);
+        }
 
         // Character models are optional: a missing or broken one is skipped
         // with a warning and the engine keeps running.
@@ -389,14 +403,12 @@ impl ApplicationHandler for App {
                     &mut renderer,
                     &self.characters,
                     self.args.synctest,
-                    self.args.debug_ecb,
+                    fighter_mode::DebugDraw {
+                        ecb: self.args.debug_ecb,
+                        hitboxes: self.args.debug_hitboxes,
+                    },
                 ) {
                     Ok(mode) => {
-                        let (theta, phi, distance, target) = fighter_mode::CAMERA;
-                        self.camera_theta = theta;
-                        self.camera_phi = phi;
-                        self.camera_distance = distance;
-                        self.camera_target = target;
                         self.fighter = Some(mode);
                     }
                     Err(e) => tracing::warn!("fighter mode not started: {e}"),
@@ -431,7 +443,7 @@ impl ApplicationHandler for App {
 
         #[cfg(feature = "animation")]
         if self.fighter.is_some() {
-            self.last_event = "Fighter mode: P1 WASD/Space/J, LShift walk; P2 arrows/RCtrl/RShift, / walk; F11 full screen".into();
+            self.last_event = "Fighter mode: P1 WASD/K/J, LShift walk; P2 arrows/RCtrl/RShift, / walk; F11 full screen".into();
             return;
         }
 
@@ -550,7 +562,7 @@ impl ApplicationHandler for App {
         }
 
         // Camera control: arrow keys adjust distance/theta (in `--fighter`
-        // mode the camera is fixed and the arrows are player 2's).
+        // mode it follows the fighters and the arrows are player 2's).
         #[cfg(feature = "animation")]
         let camera_keys = self.fighter.is_none();
         #[cfg(not(feature = "animation"))]
@@ -812,7 +824,7 @@ impl ApplicationHandler for App {
 
                 // Fighter mode: each player has a keyboard half and a pad.
                 #[cfg(feature = "animation")]
-                let fighter_buttons = {
+                let fighter_pads = {
                     let pad = |i| {
                         if self.focused {
                             self.platform.gamepad_input_for(i)
@@ -820,7 +832,7 @@ impl ApplicationHandler for App {
                             0
                         }
                     };
-                    [self.current_input | pad(0), self.p2_input | pad(1)]
+                    [pad(0), pad(1)]
                 };
 
                 const FIXED_DT: f32 = 1.0 / 60.0;
@@ -840,7 +852,7 @@ impl ApplicationHandler for App {
                     }
                     self.last_rtt = client.rtt_ms();
                     if client.is_connected() {
-                        let dir = direction(self.frame_input as u8);
+                        let dir = direction(self.frame_input as u16);
                         let input = PlayerInput {
                             buttons: self.frame_input,
                             analog_x: dir.0,
@@ -855,7 +867,11 @@ impl ApplicationHandler for App {
                 while self.accumulator >= FIXED_DT {
                     #[cfg(feature = "animation")]
                     if let Some(ref mut fighter) = self.fighter {
-                        fighter.advance(fighter_buttons);
+                        let [p1, p2] = &mut self.key_taps;
+                        fighter.advance([
+                            p1.next_frame() | fighter_pads[0],
+                            p2.next_frame() | fighter_pads[1],
+                        ]);
                     }
                     if let Some(ref mut session) = self.game_session {
                         let inputs = FrameInputs {
@@ -1007,60 +1023,79 @@ impl ApplicationHandler for App {
                         // NewFrame, so skipping end_frame aborts
                         // the process.
                         self.gui_frame_active = true;
+                        #[cfg(feature = "animation")]
+                        let fonts = gui.large_fonts();
                         let ui = gui.new_frame(window);
-                        ui.window("Debug Info")
-                            .size([320.0, 260.0], imgui::Condition::FirstUseEver)
-                            .build(|| {
-                                ui.text("Hello from ImGui!");
-                                ui.separator();
-                                ui.text(format!("FPS: {:.1}", self.fps_counter.fps()));
-                                ui.text(format!("Frame time: {:.2} ms", self.fps_counter.avg_ms()));
-                                if self.last_gpu_time_supported {
-                                    ui.text(format!("GPU time: {:.2} ms", self.last_gpu_time_ms));
-                                }
-                                ui.plot_lines("##frame_time", self.fps_counter.plot_data())
-                                    .graph_size([280.0, 60.0])
-                                    .build();
-                                ui.separator();
-                                // Step 4: surface DEVICE_LOST to the user.
-                                // Uses `device_alive` cached above
-                                // (before the mutable borrow) to avoid
-                                // RefCell double-borrow.
-                                if !device_alive {
-                                    ui.text_colored([1.0, 0.3, 0.3, 1.0], "DEVICE LOST");
-                                    ui.text("Rendering stopped.");
-                                    ui.text("Please restart the engine.");
-                                }
-                                ui.separator();
-                                let state = self
-                                    .net_client
-                                    .as_ref()
-                                    .map_or("Offline".to_string(), |c| format!("{:?}", c.state()));
-                                ui.text(format!("Net: {state}"));
-                                ui.text(format!("RTT: {:.1} ms", self.last_rtt));
-                                ui.text(format!("Frame: {}", self.local_frame));
-                                ui.text(format!("Input: {:05b}", self.frame_input));
-                                ui.text(self.platform.status());
-                                #[cfg(feature = "animation")]
-                                if let Some(ref fighter) = self.fighter {
-                                    for line in fighter.status() {
-                                        ui.text(line);
+                        #[cfg(feature = "animation")]
+                        if let Some(ref fighter) = self.fighter {
+                            engine_core::hud::draw(ui, &fonts, &fighter.hud());
+                        }
+                        if self.show_debug {
+                            ui.window("Debug Info")
+                                .size([320.0, 260.0], imgui::Condition::FirstUseEver)
+                                .build(|| {
+                                    ui.text("Hello from ImGui!");
+                                    ui.separator();
+                                    ui.text(format!("FPS: {:.1}", self.fps_counter.fps()));
+                                    ui.text(format!(
+                                        "Frame time: {:.2} ms",
+                                        self.fps_counter.avg_ms()
+                                    ));
+                                    if self.last_gpu_time_supported {
+                                        ui.text(format!(
+                                            "GPU time: {:.2} ms",
+                                            self.last_gpu_time_ms
+                                        ));
                                     }
-                                }
-                                if let Some(ref session) = self.game_session {
-                                    ui.text(format!("Session frame: {}", session.current_frame()));
-                                    ui.text(format!("Players: {}", session.player_count()));
-                                }
-                                if let Some(ref session) = self.ggrs_session {
-                                    ui.text(format!("P2P frame: {}", session.current_frame()));
-                                    ui.text(format!("P2P players: {}", session.player_count()));
-                                    if let Some(state) = session.state() {
-                                        ui.text(format!("P2P state: {state:?}"));
+                                    ui.plot_lines("##frame_time", self.fps_counter.plot_data())
+                                        .graph_size([280.0, 60.0])
+                                        .build();
+                                    ui.separator();
+                                    // Step 4: surface DEVICE_LOST to the user.
+                                    // Uses `device_alive` cached above
+                                    // (before the mutable borrow) to avoid
+                                    // RefCell double-borrow.
+                                    if !device_alive {
+                                        ui.text_colored([1.0, 0.3, 0.3, 1.0], "DEVICE LOST");
+                                        ui.text("Rendering stopped.");
+                                        ui.text("Please restart the engine.");
                                     }
-                                }
-                                ui.separator();
-                                ui.text(&self.last_event);
-                            });
+                                    ui.separator();
+                                    let state = self
+                                        .net_client
+                                        .as_ref()
+                                        .map_or("Offline".to_string(), |c| {
+                                            format!("{:?}", c.state())
+                                        });
+                                    ui.text(format!("Net: {state}"));
+                                    ui.text(format!("RTT: {:.1} ms", self.last_rtt));
+                                    ui.text(format!("Frame: {}", self.local_frame));
+                                    ui.text(format!("Input: {:05b}", self.frame_input));
+                                    ui.text(self.platform.status());
+                                    #[cfg(feature = "animation")]
+                                    if let Some(ref fighter) = self.fighter {
+                                        for line in fighter.status() {
+                                            ui.text(line);
+                                        }
+                                    }
+                                    if let Some(ref session) = self.game_session {
+                                        ui.text(format!(
+                                            "Session frame: {}",
+                                            session.current_frame()
+                                        ));
+                                        ui.text(format!("Players: {}", session.player_count()));
+                                    }
+                                    if let Some(ref session) = self.ggrs_session {
+                                        ui.text(format!("P2P frame: {}", session.current_frame()));
+                                        ui.text(format!("P2P players: {}", session.player_count()));
+                                        if let Some(state) = session.state() {
+                                            ui.text(format!("P2P state: {state:?}"));
+                                        }
+                                    }
+                                    ui.separator();
+                                    ui.text(&self.last_event);
+                                });
+                        }
                     }
 
                     // Three-point studio lighting. The camera looks from +Z,
@@ -1108,12 +1143,22 @@ impl ApplicationHandler for App {
                         scene.renderables = fighter.renderables();
                     }
 
-                    let camera = CameraParams::from_mode(&rend3::camera::CameraMode::orbit(
+                    #[cfg_attr(not(feature = "animation"), allow(unused_mut))]
+                    let mut camera_mode = rend3::camera::CameraMode::orbit(
                         self.camera_theta,
                         self.camera_phi,
                         self.camera_distance,
                         self.camera_target,
-                    ));
+                    );
+                    #[cfg(feature = "animation")]
+                    if let Some(ref mut fighter) = self.fighter
+                        && let Some(window) = &self.window
+                    {
+                        let size = window.inner_size();
+                        let aspect = size.width as f32 / size.height as f32;
+                        camera_mode = fighter.camera(aspect, delta_ms / 1000.0);
+                    }
+                    let camera = CameraParams::from_mode(&camera_mode);
 
                     if let Some(window) = &self.window {
                         // Wrap render_frame in catch_unwind. If it
@@ -1191,12 +1236,17 @@ impl ApplicationHandler for App {
                     // here; drop them so nobody keeps walking or holding down.
                     self.current_input = 0;
                     self.p2_input = 0;
+                    #[cfg(feature = "animation")]
+                    self.key_taps.iter_mut().for_each(KeyTaps::clear);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     let pressed = event.state == ElementState::Pressed;
                     match code {
+                        KeyCode::F3 if pressed && !event.repeat => {
+                            self.show_debug = !self.show_debug;
+                        }
                         KeyCode::F11 if pressed => {
                             if let Some(window) = &self.window {
                                 if window.fullscreen().is_some() {
@@ -1223,7 +1273,7 @@ impl ApplicationHandler for App {
                             self.current_input =
                                 apply_bit(self.current_input, INPUT_RIGHT, pressed);
                         }
-                        KeyCode::Space => {
+                        KeyCode::KeyK => {
                             self.current_input = apply_bit(self.current_input, INPUT_JUMP, pressed);
                         }
                         KeyCode::ArrowUp => {
@@ -1251,11 +1301,23 @@ impl ApplicationHandler for App {
                         KeyCode::Slash => {
                             self.p2_input = apply_bit(self.p2_input, INPUT_WALK, pressed);
                         }
+                        KeyCode::KeyL => {
+                            self.current_input =
+                                apply_bit(self.current_input, INPUT_SHIELD, pressed);
+                        }
+                        KeyCode::Enter => {
+                            self.p2_input = apply_bit(self.p2_input, INPUT_SHIELD, pressed);
+                        }
                         KeyCode::KeyJ => {
                             self.current_input =
                                 apply_bit(self.current_input, INPUT_ATTACK, pressed);
                         }
                         _ => {}
+                    }
+                    #[cfg(feature = "animation")]
+                    {
+                        self.key_taps[0].set(self.current_input);
+                        self.key_taps[1].set(self.p2_input);
                     }
                 }
             }

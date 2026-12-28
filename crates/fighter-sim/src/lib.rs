@@ -14,9 +14,14 @@
 
 pub mod action;
 pub mod attack;
+pub mod combat;
 pub mod defaults;
+pub mod defense;
 pub mod ecb;
 pub mod fx;
+pub mod grab;
+pub mod ledge;
+pub mod match_flow;
 pub mod math;
 pub mod movement;
 pub mod sim;
@@ -25,12 +30,17 @@ pub mod state;
 mod trig_table;
 
 pub use action::Action;
-pub use attack::{MoveDef, MoveInput, MovePhase};
+pub use attack::{HitboxDef, MoveDef, MoveInput, MovePhase};
+pub use combat::CombatRules;
 pub use defaults::{
     CharacterDef, Platform, PlatformKind, StageDef, default_character, default_stage,
 };
+pub use defense::{DodgeDef, DodgeTiming, ShieldDef};
 pub use ecb::Ecb;
 pub use fx::{Fx, Vec2Fx};
+pub use grab::{GrabDef, ThrowDef, ThrowDir};
+pub use ledge::{GetUp, LedgeDef};
+pub use match_flow::MatchRules;
 pub use math::{Aabb, Facing, cos_deg, sin_deg};
 pub use sim::{Rules, add_systems, player_buttons, spawn_match, step};
-pub use state::{Fighter, MatchState, register};
+pub use state::{Fighter, MatchPhase, MatchState, register};

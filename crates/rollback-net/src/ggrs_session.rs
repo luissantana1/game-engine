@@ -48,7 +48,7 @@ impl From<GgrsInput> for PlayerInput {
 impl GgrsInput {
     /// Convert digital buttons into a normalized `(x, z)` direction.
     pub fn direction(&self) -> [f32; 2] {
-        let (dx, dy) = direction(self.buttons as u8);
+        let (dx, dy) = direction(self.buttons as u16);
         [dx, dy]
     }
 }

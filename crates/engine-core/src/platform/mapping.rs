@@ -2,8 +2,8 @@
 //! or a controller.
 
 use rollback_net::input::{
-    INPUT_ATTACK, INPUT_DOWN, INPUT_DOWN_FLICK, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_UP,
-    INPUT_WALK,
+    INPUT_ATTACK, INPUT_DOWN, INPUT_DOWN_FLICK, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_SHIELD,
+    INPUT_UP, INPUT_WALK,
 };
 
 /// How far the left stick must move (of ±32767) to count as a direction.
@@ -14,6 +14,9 @@ pub const STICK_THRESHOLD: i16 = 12_000;
 /// than this overall (about 73%) is a light tilt: the fighter walks
 /// (`INPUT_WALK`). Further, or any full diagonal, runs.
 pub const RUN_THRESHOLD: i16 = 24_000;
+
+/// How far a trigger must be pulled (of 32767) to shield: about a third.
+pub const TRIGGER_THRESHOLD: i16 = 11_000;
 
 /// How far down the stick must reach (about 73%) for a flick.
 pub const FLICK_DEPTH: i16 = 24_000;
@@ -67,6 +70,10 @@ pub struct PadState {
     pub west: bool,
     /// Left shoulder: walk modifier, for walking with the D-pad.
     pub left_shoulder: bool,
+    /// Right shoulder: shield, like the triggers.
+    pub right_shoulder: bool,
+    /// The further pulled trigger, `0..=32767`.
+    pub trigger: i16,
     pub left_x: i16,
     pub left_y: i16,
     /// The stick was flicked down (from [`DownFlick`]).
@@ -74,9 +81,10 @@ pub struct PadState {
 }
 
 /// The input bits for one gamepad: D-pad or left stick for directions,
-/// south face button for `INPUT_JUMP`, west face button for `INPUT_ATTACK`.
+/// south face button for `INPUT_JUMP`, west face button for `INPUT_ATTACK`,
+/// right shoulder or either trigger for `INPUT_SHIELD`.
 /// A light horizontal stick tilt, or the left shoulder, adds `INPUT_WALK`.
-pub fn pad_bits(s: &PadState) -> u8 {
+pub fn pad_bits(s: &PadState) -> u16 {
     let mut bits = 0;
     if s.dpad_up || s.left_y < -STICK_THRESHOLD {
         bits |= INPUT_UP;
@@ -100,6 +108,9 @@ pub fn pad_bits(s: &PadState) -> u8 {
     }
     if s.west {
         bits |= INPUT_ATTACK;
+    }
+    if s.right_shoulder || s.trigger > TRIGGER_THRESHOLD {
+        bits |= INPUT_SHIELD;
     }
     // Light tilt: pointing left or right, but the whole stick (not just X)
     // pushed no further than RUN_THRESHOLD, so a full diagonal still runs.
@@ -135,6 +146,22 @@ mod tests {
         let mut f = DownFlick::default();
         f.update(13_000, 0);
         assert!(f.update(FLICK_DEPTH, FLICK_WINDOW_MS));
+    }
+
+    #[test]
+    fn right_shoulder_and_triggers_shield() {
+        let shoulder = PadState {
+            right_shoulder: true,
+            ..Default::default()
+        };
+        assert_eq!(pad_bits(&shoulder), INPUT_SHIELD);
+        for (trigger, bits) in [(32_767, INPUT_SHIELD), (3_000, 0)] {
+            let s = PadState {
+                trigger,
+                ..Default::default()
+            };
+            assert_eq!(pad_bits(&s), bits);
+        }
     }
 
     #[test]

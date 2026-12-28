@@ -38,7 +38,7 @@ when running `engine-core`.
    `overlaps` and `mirrored(facing)`.
 4. Input: `INPUT_JUMP = 1 << 5`, rename `INPUT_FIRE` → `INPUT_ATTACK`
    (keep a deprecated alias), `pressed(buttons, prev)`. Keyboard mapping in
-   engine-core: arrows/WASD move, Space jumps, J attacks.
+   engine-core: arrows/WASD move, K jumps, J attacks.
 
 Tests: `Fx` arithmetic against exact rationals, table symmetry
 (`sin(90) == 1`, `sin(180 - a) == sin(a)`), AABB overlap edge cases.

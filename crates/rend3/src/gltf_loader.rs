@@ -832,7 +832,35 @@ mod tests {
                 "walk_fast",
                 "walk_fast_inplace",
                 "jab",
-                "up_air"
+                "up_air",
+                "hurt",
+                "ledge_hang",
+                "ledge_climb",
+                "down_attack",
+                "neutral_air",
+                "forward_air",
+                "up_attack",
+                "back_air",
+                "down_air",
+                "shield",
+                "spot_dodge",
+                "roll",
+                "air_dodge",
+                "helpless",
+                "dizzy",
+                "grab",
+                "hold",
+                "pummel",
+                "throw_forward",
+                "throw_back",
+                "throw_up",
+                "throw_down",
+                "grabbed",
+                "thrown",
+                "slammed",
+                "grab_release",
+                "ledge_attack",
+                "ledge_roll",
             ]
         );
         let run = &sk.clips[5];
@@ -841,7 +869,7 @@ mod tests {
         assert!(!sk.clips[6].root_motion, "run_inplace stays put");
 
         let chop = &sk.clips[3];
-        assert!((chop.duration - 0.8).abs() < 1e-6);
+        assert!((chop.duration - 32.0 / 60.0).abs() < 1e-4);
         assert!(!chop.looping);
         assert!(!chop.root_motion);
         assert!(sk.clips[1].root_motion, "walk moves the root");

@@ -1,24 +1,27 @@
 //! Input bits: one `u32` per player per frame (`PlayerInput::buttons`).
-//! Only the low 8 bits are used so far.
+//! Only the low 9 bits are used so far.
 
-pub const INPUT_UP: u8 = 1 << 0;
-pub const INPUT_DOWN: u8 = 1 << 1;
-pub const INPUT_LEFT: u8 = 1 << 2;
-pub const INPUT_RIGHT: u8 = 1 << 3;
-pub const INPUT_ATTACK: u8 = 1 << 4;
-pub const INPUT_JUMP: u8 = 1 << 5;
+pub const INPUT_UP: u16 = 1 << 0;
+pub const INPUT_DOWN: u16 = 1 << 1;
+pub const INPUT_LEFT: u16 = 1 << 2;
+pub const INPUT_RIGHT: u16 = 1 << 3;
+pub const INPUT_ATTACK: u16 = 1 << 4;
+pub const INPUT_JUMP: u16 = 1 << 5;
 /// Walk modifier: held with left/right, the fighter walks instead of
 /// running (like a light stick tilt). Keyboard: Left Shift (player 1),
 /// `/` (player 2); gamepad: light stick tilt or the left shoulder.
-pub const INPUT_WALK: u8 = 1 << 6;
+pub const INPUT_WALK: u16 = 1 << 6;
 /// Down was **flicked**, not slowly pushed: set with [`INPUT_DOWN`] while
 /// the stick stays down after a quick flick, as Melee requires for a fast
 /// fall. Keys and the D-pad are digital, so they always flick.
-pub const INPUT_DOWN_FLICK: u8 = 1 << 7;
+pub const INPUT_DOWN_FLICK: u16 = 1 << 7;
+
+/// Held: shield on the ground. Pressed in the air: air dodge.
+pub const INPUT_SHIELD: u16 = 1 << 8;
 
 /// Old name of [`INPUT_ATTACK`].
 #[deprecated(note = "use INPUT_ATTACK")]
-pub const INPUT_FIRE: u8 = INPUT_ATTACK;
+pub const INPUT_FIRE: u16 = INPUT_ATTACK;
 
 /// Buttons pressed this frame that were up last frame (the press edge).
 /// Jump and attack trigger on the press, so holding a button doesn't
@@ -34,7 +37,7 @@ pub fn pressed(buttons: u32, prev: u32) -> u32 {
     buttons & !prev
 }
 
-pub fn direction(input: u8) -> (f32, f32) {
+pub fn direction(input: u16) -> (f32, f32) {
     let mut dx = 0.0f32;
     let mut dy = 0.0f32;
     if input & INPUT_UP != 0 {
@@ -57,7 +60,7 @@ pub fn direction(input: u8) -> (f32, f32) {
     }
 }
 
-pub fn attack(input: u8) -> bool {
+pub fn attack(input: u16) -> bool {
     input & INPUT_ATTACK != 0
 }
 
@@ -103,8 +106,9 @@ mod tests {
             | INPUT_ATTACK
             | INPUT_JUMP
             | INPUT_WALK
-            | INPUT_DOWN_FLICK;
-        assert_eq!(all, 0xFF);
+            | INPUT_DOWN_FLICK
+            | INPUT_SHIELD;
+        assert_eq!(all, 0x1FF);
     }
 
     #[test]

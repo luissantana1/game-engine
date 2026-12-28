@@ -88,23 +88,40 @@ cargo run -p engine-core -- [OPTIONS]
 | `--full-screen` | Borderless full screen (F11 toggles it while running) |
 | `--fighter` | Two-player fighter mode: the farmer and the fisherman on a stage with platforms (spec 007). Add `--synctest` to re-simulate every frame and report desyncs |
 | `--debug-ecb` | With `--fighter`: draw each fighter's stage-collision diamond (ECB) in orange |
+| `--debug-hitboxes` | With `--fighter`: draw where fighters can be hit (blue) and active hitboxes (red) |
 | `--auto-exit-after-seconds <N>` | Quit after N seconds (benchmarks, CI smoke runs) |
 
 **Shortcut (Linux / macOS):** `./play.sh` builds the latest code and starts `--fighter`
 without the per-frame debug lines. Extra options are passed on, for example
 `./play.sh --debug-ecb`; `LOG=all ./play.sh` shows the full log.
 
-**Controls.** ↑ / ↓ zoom the camera, ← / → orbit it, F11 toggles full screen.
+**Controls.** ↑ / ↓ zoom the camera, ← / → orbit it, F11 toggles full screen (the window can also be
+maximized or resized, except on Intel graphics), F3 the debug window.
 
 | Game input | Player 1 keys | Player 2 keys (`--fighter`) | Gamepad |
 |---|---|---|---|
 | Up / down / left / right (run) | W S A D | Arrow keys | D-pad or left stick |
 | Walk (`INPUT_WALK`, hold with left/right) | Left Shift | `/` | Light stick tilt, or left shoulder |
-| Jump (`INPUT_JUMP`) | Space | Right Ctrl | South face button (A on Xbox, Cross on PlayStation) |
+| Jump (`INPUT_JUMP`) | K | Right Ctrl | South face button (A on Xbox, Cross on PlayStation) |
 | Attack (`INPUT_ATTACK`) | J | Right Shift | West face button (X on Xbox, Square on PlayStation) |
+| Shield / dodge (`INPUT_SHIELD`) | L | Enter | Right shoulder or either trigger |
 
-In `--fighter` mode the first controller connected is player 1 and the
-second is player 2, and the camera is fixed (the arrows belong to player 2).
+In `--fighter` mode each player has three lives: leaving the arena costs one,
+and the last one standing wins. Nobody can move until the countdown says "GO!". Attack or jump then starts a rematch.
+Falling next to the main platform's edge catches it (hold down to fall past):
+press toward the stage or up to climb, jump to jump off, away or down to let go.
+Holding shield on the ground blocks hits, but the bubble shrinks as it is held
+or hit; small, it leaves head and feet open, and used up it leaves you dizzy for
+3 seconds. With it up, press down to dodge on the spot, a side to roll, or jump.
+Shield in the air is a dodge in the held direction; after it you can't act until
+you land (or catch a ledge).
+Attack while shielding (or both together) grabs, which beats a shield. Holding
+someone, attack hits them and a direction throws them that way; the held player
+breaks free sooner by pressing buttons.
+From a ledge: up or toward the stage climbs, attack gets up with a sweep, shield
+rolls onto the stage, jump jumps, down or away lets go.
+The first controller connected is player 1 and the
+second is player 2, and the camera follows the fighters by itself (the arrows belong to player 2).
 Movement follows Melee's rules (spec 007, "Melee reference"): pressing a direction
 dashes, and holding it runs (a direction still held when you land walks:
 press it again to dash); the other way early in a dash dash-dances;
@@ -122,10 +139,20 @@ up through them, and press down while standing on one to drop through.
 Collision with the stage uses a Melee-style diamond (the ECB, spec 007 D11);
 add `--debug-ecb` to see it.
 Attack jabs; with a side held (also while running) it is a forward attack
-that turns to that side; in the air it is an up-air, the only aerial so far.
+that turns to that side; with down held, a low sweep that pops the target up;
+with up held, a swing over the head. In the air: a split kick that hits both
+sides, up for an overhead kick, the side you face for a heavy swing in front,
+the other side for a kick behind (it never turns you), down for a stomp that
+drives an airborne target straight down.
 Ground attacks stop you moving, and landing during an aerial cuts it into its
 own landing lag. Attacks have startup, active and recovery frames
-(`crates/fighter-sim/src/defaults.rs`) but don't hit anyone until Phase D.
+(`crates/fighter-sim/src/defaults.rs`).
+A hit adds damage (percent, in the debug window), freezes both fighters for a
+moment and launches the target: further the more damage it has. Holding a
+direction as the freeze ends bends the launch (DI). The target has no control
+until its hitstun ends. Launched out of the arena, a fighter respawns with 0%
+and can't be hit for 2 seconds (it blinks). Tuning shared by all characters is
+in `CombatRules` (`crates/fighter-sim/src/combat.rs`).
 
 Any controller SDL3 knows works (Xbox, PlayStation, Switch Pro and many
 more), and can be plugged in while the engine runs. Keyboard and gamepad
@@ -134,7 +161,7 @@ debug overlay's `Input` line.
 
 **Sound.** The engine has no sound effects of its own. Any `.wav` file in
 `assets/sounds/` is loaded at start-up as a sound named after the file. The
-game plays these names when they exist: `attack`, `jump`, `step` (landings
+game plays these names when they exist: `attack`, `hit`, `jump`, `step` (landings
 and dashes), `fast_fall`, `pad_connected` and `pad_disconnected`.
 
 **Peer-to-peer test.** Start a Matchbox signaling server (for example
@@ -175,7 +202,7 @@ no hardware. A few tests that need a real GPU are `#[ignore]`d; run them with
 | `crates/engine-core` | The game binary: window, main loop, game systems, character loading (`characters.rs`), the `--fighter` mode (`fighter_mode.rs`), gamepads and audio through SDL3 (`platform/`), CLI |
 | `crates/rend3` | Vulkan renderer (vulkanalia): PBR and N64 material shading, GPU skinning, shadows, Forward+ light culling, glTF loader, ImGui overlay. Shaders in `shaders/` |
 | `crates/ecs-core` | Archetype ECS with snapshot/restore and deterministic checksums (`StableHash`). No `unsafe` |
-| `crates/fighter-sim` | Fighter gameplay simulation (spec 007): fixed-point maths (`Fx`, Q16.16), whole-degree `sin`/`cos` from a table (`scripts/gen_trig_table.py`), boxes; fighter state, movement, jumps, attack frame data, and stage collision with a Melee-style diamond ECB (floors, walls, ceilings, pass-through platforms). No floats in game state, so every machine computes the same match |
+| `crates/fighter-sim` | Fighter gameplay simulation (spec 007): fixed-point maths (`Fx`, Q16.16), whole-degree `sin`/`cos` from a table (`scripts/gen_trig_table.py`), boxes; fighter state, movement, jumps, attacks, hits and knockback, and stage collision with a Melee-style diamond ECB (floors, walls, ceilings, pass-through platforms). No floats in game state, so every machine computes the same match |
 | `crates/rollback-net` | Rollback: GGRS + Matchbox P2P session, local/sync-test session, input encoding, component registry, UDP transport |
 | `crates/animation` | Keyframe and skeletal animation (clips, blending, bone matrices) |
 | `crates/mod-loader` | Mod manifests, dependencies, enable/disable, asset overlay |
@@ -268,10 +295,10 @@ python3 scripts/assemble.py --in $F/fisherman_parts.glb --skeleton skeleton.json
     --tile upperarm_l=$F/stripes.png:0.10 --tile upperarm_r=$F/stripes.png:0.10 \
     --out $F/fisherman_rigged.glb
 python3 scripts/animate.py --in $F/fisherman_rigged.glb --anim animations/idle.json \
-    --anim animations/walk.json --anim animations/chop.json --anim animations/jump.json \
-    --out $F/fisherman.glb
+    --anim animations/walk.json --anim animations/cast.json --anim animations/jump.json \
+    --out $F/fisherman.glb   # ... and the other clips in animations/
 python3 scripts/check_states.py $F/fisherman.states.json --glb $F/fisherman.glb
-python3 scripts/contact_sheet.py $F/fisherman.glb --anim walk_inplace --frames 6 --views front,side --out $F/walk.png
+python3 scripts/contact_sheet.py $F/fisherman.glb --anim walk_inplace --views side,iso --out $F/walk.gif
 ```
 
 ### Rules worth knowing
@@ -305,8 +332,9 @@ latest reconciliation log.
   maths, jump / attack inputs, and `--fighter` mode, where two players walk,
   jump, double jump and fall off a platform as the farmer and the fisherman.
   Phase C has the Melee-style movement and attacks with frame data
-  (startup, active, recovery); its per-move ECB (T-623) is open.
-  **Next is Phase D:** hitboxes, damage and knockback.
+  (startup, active, recovery); its per-move ECB (T-623) is open. Phase D has
+  hitboxes, damage, knockback, DI and hitstun.
+  **Next is Phase E:** ledges, stocks, winning a match and a HUD.
 - **Open:** `--connect` ignores remote inputs (task T-413); a two-peer GGRS
   integration test; the remaining mod-system items (spec 006); CI wasm
   build, benchmarks and release packaging (Phase 5).

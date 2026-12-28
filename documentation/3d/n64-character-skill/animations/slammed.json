@@ -1,0 +1,24 @@
+{
+ "name": "slammed",
+ "fps": 60,
+ "duration": 0.33333,
+ "loop": false,
+ "smooth": true,
+ "comment": "Slammed onto the floor by a down throw: flat on the back, limbs bouncing up from the impact.",
+ "keys": [
+  {"t": 0.0, "comment": "impact",
+   "rot": {"thigh_l": [-50, 0, 14], "shin_l": [30, 0, 0], "foot_l": [10, 0, 0],
+           "thigh_r": [-34, 0, -14], "shin_r": [44, 0, 0], "foot_r": [10, 0, 0],
+           "upperarm_l": [-50, 0, 70], "forearm_l": [-20, 0, 0], "upperarm_r": [-40, 0, -74],
+           "forearm_r": [-20, 0, 0], "hips": [-84, 0, 0], "spine": [-2, 0, 0],
+           "head": [-4, 0, 0]},
+   "move": {"hips": [0, -0.131, 0]}},
+  {"t": 0.13333, "comment": "limbs settle",
+   "rot": {"thigh_l": [-22, 0, 14], "shin_l": [26, 0, 0], "foot_l": [14, 0, 0],
+           "thigh_r": [-10, 0, -14], "shin_r": [30, 0, 0], "foot_r": [14, 0, 0],
+           "upperarm_l": [-10, 0, 84], "forearm_l": [-14, 0, 0], "upperarm_r": [-6, 0, -86],
+           "forearm_r": [-14, 0, 0], "hips": [-86, 0, 0], "spine": [-2, 0, 0],
+           "head": [4, 0, 0]},
+   "move": {"hips": [0, -0.151, 0]}}
+ ]
+}

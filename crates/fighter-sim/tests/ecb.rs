@@ -183,10 +183,11 @@ fn walking_teeters_on_the_edge_instead() {
 fn side_points_stop_at_walls() {
     let (mut world, id, rules) = setup();
     // Beside the main platform (x −4..4, y −1..0), side points at about
-    // y −0.05, drifting right into its left wall.
+    // y −0.05, drifting right into its left wall. Down is held (a slow
+    // push, no fast fall) so it doesn't catch the ledge.
     put_in_air(&mut world, id, &rules, r(-43, 10), -r(6, 10));
     for _ in 0..10 {
-        step(&mut world, &[RIGHT], &rules);
+        step(&mut world, &[RIGHT | INPUT_DOWN as u32], &rules);
     }
     let f = get(&world, id);
     let right_point = f.ecb.right_point(f.position);

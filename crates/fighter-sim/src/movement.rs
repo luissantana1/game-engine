@@ -5,13 +5,15 @@
 //! Edges and platforms are in [`crate::stage`].
 
 use rollback_net::input::{
-    INPUT_ATTACK, INPUT_DOWN_FLICK, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_WALK,
+    INPUT_ATTACK, INPUT_DOWN_FLICK, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_SHIELD, INPUT_WALK,
 };
 
 use crate::action::Action;
 use crate::attack;
 use crate::defaults::CharacterDef;
+use crate::defense;
 use crate::fx::Fx;
+use crate::grab;
 use crate::math::Facing;
 use crate::state::Fighter;
 
@@ -72,6 +74,24 @@ fn track_down_flick(f: &mut Fighter, buttons: u32, pressed: u32) {
     };
 }
 
+/// The down flick during hitlag: nothing ages while time stands still, but
+/// a new flick is noticed and a release forgets it.
+pub(crate) fn hold_down_flick(f: &mut Fighter, buttons: u32, pressed: u32) {
+    let flick = INPUT_DOWN_FLICK as u32;
+    if buttons & flick == 0 {
+        f.down_flick_frames = USED_UP;
+    } else if pressed & flick != 0 {
+        f.down_flick_frames = 0;
+    }
+}
+
+/// Keep up with the held buttons during states that handle them on their
+/// own, so nothing held reads as new afterwards.
+pub(crate) fn track(f: &mut Fighter, buttons: u32, pressed: u32) {
+    hold_down_flick(f, buttons, pressed);
+    f.last_dir = horizontal(buttons) as i8;
+}
+
 /// Start `action` (its frame counter restarts at 0).
 pub fn set_action(f: &mut Fighter, action: Action) {
     f.action = action;
@@ -79,10 +99,30 @@ pub fn set_action(f: &mut Fighter, action: Action) {
 }
 
 /// Start falling. As in Melee, horizontal speed is clamped to air speed:
-/// momentum from a running jump lasts until the jump state ends.
+/// momentum from a running jump lasts until the jump state ends. Speed from
+/// being launched is kept: only drag and drift wear
+/// it down, so an attack can't be used to stop dead.
 pub fn enter_fall(f: &mut Fighter, c: &CharacterDef) {
     set_action(f, Action::Fall);
-    f.velocity.x = f.velocity.x.max(-c.air_speed).min(c.air_speed);
+    if !faster_than_moving(f, c) {
+        f.velocity.x = f.velocity.x.max(-c.air_speed).min(c.air_speed);
+    }
+}
+
+/// Going sideways faster than any run or jump: only a launch does that.
+fn faster_than_moving(f: &Fighter, c: &CharacterDef) -> bool {
+    f.velocity.x.abs() > c.run_speed.max(c.jump_max_speed)
+}
+
+/// Being launched: gravity and drag only, or a slide on the ground.
+fn hitstun(f: &mut Fighter, c: &CharacterDef) {
+    f.hitstun -= 1;
+    if f.grounded {
+        friction(f, c);
+    } else {
+        f.velocity.y = (f.velocity.y - c.gravity).max(-c.max_fall_speed);
+        f.velocity.x = approach(f.velocity.x, Fx::ZERO, c.launch_drag);
+    }
 }
 
 /// Ground friction. During the jumpsquat and landing lag it is doubled
@@ -127,7 +167,19 @@ fn liftoff(f: &mut Fighter, dir: i32, jump_held: bool, c: &CharacterDef) {
     set_action(f, Action::Jump);
 }
 
-fn ground(f: &mut Fighter, dir: i32, buttons: u32, pressed: u32, c: &CharacterDef) {
+/// Remember a press made during landing lag. The newest wins: an attack
+/// replaces a jump (and the reverse), a direction replaces the other one.
+fn remember_landing_press(f: &mut Fighter, pressed: u32) {
+    const DIRECTIONS: u32 = (INPUT_LEFT | INPUT_RIGHT) as u32;
+    const ACTIONS: u32 = (INPUT_ATTACK | INPUT_JUMP) as u32;
+    for group in [DIRECTIONS, ACTIONS] {
+        if pressed & group != 0 {
+            f.queued_presses = f.queued_presses & !group | pressed & group;
+        }
+    }
+}
+
+fn ground(f: &mut Fighter, dir: i32, buttons: u32, mut pressed: u32, c: &CharacterDef) {
     let walk = buttons & INPUT_WALK as u32 != 0;
     let face = f.facing.sign();
     let forward = dir != 0 && dir == face;
@@ -135,11 +187,15 @@ fn ground(f: &mut Fighter, dir: i32, buttons: u32, pressed: u32, c: &CharacterDe
 
     match f.action {
         Action::Landing => {
-            friction(f, c);
-            if f.action_frame >= f.landing_lag {
-                set_action(f, Action::Idle);
+            remember_landing_press(f, pressed);
+            if f.action_frame < f.landing_lag {
+                friction(f, c);
+                return;
             }
-            return;
+            // Over: free to act on this very frame, also on a press made
+            // during the lag.
+            pressed |= std::mem::take(&mut f.queued_presses);
+            set_action(f, Action::Idle);
         }
         Action::JumpSquat => {
             if f.action_frame >= c.jumpsquat_frames {
@@ -148,6 +204,17 @@ fn ground(f: &mut Fighter, dir: i32, buttons: u32, pressed: u32, c: &CharacterDe
                 friction(f, c);
             }
             return;
+        }
+        Action::Grab | Action::GrabRelease => {
+            let frames = match f.action {
+                Action::Grab => c.grab.total(),
+                _ => c.grab.release_frames,
+            };
+            if f.action_frame < frames {
+                friction(f, c);
+                return;
+            }
+            set_action(f, Action::Idle);
         }
         Action::Attack { .. } => {
             if !attack::finished(f, c) {
@@ -160,6 +227,27 @@ fn ground(f: &mut Fighter, dir: i32, buttons: u32, pressed: u32, c: &CharacterDe
         _ => {}
     }
 
+    match defense::ground(f, buttons, pressed, c) {
+        defense::Next::Busy => {
+            if f.action != Action::Roll {
+                friction(f, c);
+            }
+            return;
+        }
+        defense::Next::Free | defense::Next::Other => {}
+    }
+
+    // Attack with the shield button down grabs.
+    let has = |b: u16| pressed & b as u32 != 0;
+    if has(INPUT_ATTACK) && buttons & INPUT_SHIELD as u32 != 0 {
+        if dir != 0 {
+            f.facing = facing_of(dir);
+        }
+        grab::start(f);
+        friction(f, c);
+        return;
+    }
+
     // Attacks win over a jump pressed on the same frame.
     if pressed & INPUT_ATTACK as u32 != 0 && attack::start(f, dir, buttons, c) {
         friction(f, c);
@@ -168,6 +256,15 @@ fn ground(f: &mut Fighter, dir: i32, buttons: u32, pressed: u32, c: &CharacterDe
 
     if pressed & INPUT_JUMP as u32 != 0 {
         set_action(f, Action::JumpSquat);
+        friction(f, c);
+        return;
+    }
+
+    // Held, not pressed: a shield held through a landing comes up.
+    if buttons & INPUT_SHIELD as u32 != 0 {
+        set_action(f, Action::Shield);
+        // A direction pressed together with it dodges at once.
+        defense::ground(f, buttons, pressed, c);
         friction(f, c);
         return;
     }
@@ -273,11 +370,19 @@ fn air(f: &mut Fighter, dir: i32, buttons: u32, pressed: u32, c: &CharacterDef) 
     if matches!(f.action, Action::Aerial { .. }) && attack::finished(f, c) {
         enter_fall(f, c);
     }
-    if matches!(f.action, Action::Aerial { .. })
+    if f.action == Action::AirDodge {
+        defense::air_dodge(f, c);
+        return;
+    }
+    if matches!(f.action, Action::Aerial { .. } | Action::Helpless)
         || (pressed & INPUT_ATTACK as u32 != 0 && attack::start(f, dir, buttons, c))
     {
         // Attacking: no jump, but gravity, drift and fast fall below go on,
         // and a running jump keeps its momentum until the attack ends.
+        // Helpless: the same, until landing.
+    } else if pressed & INPUT_SHIELD as u32 != 0 {
+        defense::start_air_dodge(f, dir, buttons, c);
+        return;
     } else if pressed & INPUT_JUMP as u32 != 0 && f.jumps_left > 0 {
         // Air jump: new upward speed, and the held direction *replaces* the
         // old horizontal momentum.
@@ -307,12 +412,18 @@ fn air(f: &mut Fighter, dir: i32, buttons: u32, pressed: u32, c: &CharacterDef) 
     // Drift: steer toward air speed; above it (a running jump) or with no
     // input, air friction slows the fighter. Facing doesn't change.
     let v = f.velocity.x;
+    // Launch speed left over from being hit wears off faster.
+    let friction = if faster_than_moving(f, c) {
+        c.launch_drag
+    } else {
+        c.air_friction
+    };
     if dir == 0 {
-        f.velocity.x = approach(v, Fx::ZERO, c.air_friction);
+        f.velocity.x = approach(v, Fx::ZERO, friction);
     } else {
         let target = c.air_speed * dir;
         if v.signum() == target.signum() && v.abs() > target.abs() {
-            f.velocity.x = approach(v, target, c.air_friction);
+            f.velocity.x = approach(v, target, friction);
         } else {
             f.velocity.x = approach(v, target, c.air_accel);
         }
@@ -325,6 +436,20 @@ fn air(f: &mut Fighter, dir: i32, buttons: u32, pressed: u32, c: &CharacterDef) 
 pub fn apply(f: &mut Fighter, buttons: u32, pressed: u32, c: &CharacterDef) {
     f.action_frame = f.action_frame.saturating_add(1);
     track_down_flick(f, buttons, pressed);
+    if f.action == Action::Hitstun {
+        if f.hitstun > 0 {
+            hitstun(f, c);
+            f.position += f.velocity;
+            return;
+        }
+        // Over: free to act on this very frame.
+        let free = if f.grounded {
+            Action::Idle
+        } else {
+            Action::Fall
+        };
+        set_action(f, free);
+    }
     // Keep the action consistent with `grounded` (spawns, tests, respawns).
     if f.grounded && f.action.is_air() {
         set_action(f, Action::Idle);

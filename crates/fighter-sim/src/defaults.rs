@@ -5,9 +5,12 @@
 //! Units: 1 = one metre (about a character's height). Speeds are per frame
 //! at 60 frames per second, so 3 m/s is 0.05.
 
-use crate::attack::{MoveDef, MoveInput};
+use crate::attack::{HitboxDef, MoveDef, MoveInput};
+use crate::defense::{DodgeDef, ShieldDef};
 use crate::ecb::Ecb;
 use crate::fx::{Fx, Vec2Fx};
+use crate::grab::GrabDef;
+use crate::ledge::{GetUp, LedgeDef};
 use crate::math::Aabb;
 
 /// How a character moves.
@@ -49,6 +52,9 @@ pub struct CharacterDef {
     /// Horizontal speed lost per frame in the air with no input or above
     /// air speed.
     pub air_friction: Fx,
+    /// Horizontal speed lost per frame while launched, and afterwards
+    /// while still faster than a run or jump.
+    pub launch_drag: Fx,
     /// Upward speed of the full ground jump, per frame.
     pub jump_velocity: Fx,
     /// Upward speed of a short hop (jump released during the jumpsquat).
@@ -91,6 +97,16 @@ pub struct CharacterDef {
     pub airborne_lock_frames: u8,
     /// Downward speed given by dropping through a platform, per frame.
     pub drop_speed: Fx,
+    /// Divides the part of a launch that grows with damage: heavier than 1
+    /// flies less far.
+    pub weight: Fx,
+    /// Where the fighter can be hit, relative to its position, facing
+    /// right.
+    pub hurtbox: Aabb,
+    pub shield: ShieldDef,
+    pub dodge: DodgeDef,
+    pub grab: GrabDef,
+    pub ledge: LedgeDef,
     /// Attacks; `Action::Attack` and `Action::Aerial` index into this.
     pub moves: Vec<MoveDef>,
 }
@@ -129,8 +145,7 @@ pub struct StageDef {
     pub name: String,
     /// Everything fighters stand on. Index 0 is the main stage.
     pub platforms: Vec<Platform>,
-    /// Leaving this box loses a stock (Phase E). Until then the fighter
-    /// respawns.
+    /// Leaving this box loses a stock.
     pub blast_zone: Aabb,
     /// Where players 0..4 start and respawn (feet).
     pub spawns: [Vec2Fx; 4],
@@ -169,6 +184,7 @@ pub fn default_character() -> CharacterDef {
         air_speed: r(1, 25),      // 0.04 = 2.4 m/s
         air_accel: r(3, 1000),    // top air speed in ~13 frames
         air_friction: r(3, 5000), // 0.0006: a running jump's extra lasts ~40 frames
+        launch_drag: r(1, 500),   // 0.002
         jump_velocity: r(4, 25),  // 0.16: about 1.6 m high, apex at 20 frames
         hop_velocity: r(13, 125), // 0.104: about 0.68 m
         jump_carry: Fx::ONE,
@@ -198,6 +214,50 @@ pub fn default_character() -> CharacterDef {
         },
         airborne_lock_frames: 10,
         drop_speed: r(1, 50), // 0.02 per frame
+        weight: Fx::ONE,
+        // The body without the hat brim and the arms.
+        hurtbox: Aabb::new(v(Fx::ZERO, Fx::HALF), v(r(9, 50), Fx::HALF)),
+        shield: ShieldDef::default(),
+        dodge: DodgeDef::default(),
+        grab: GrabDef::default(),
+        ledge: LedgeDef {
+            grab_out: r(9, 20),
+            grab_down_min: r(1, 4),
+            grab_down_max: r(23, 20),
+            hang_out: r(11, 50),
+            hang_down: r(4, 5),
+            catch_frames: 7,
+            invulnerable_frames: 36,
+            max_hang_frames: 300, // 5 s
+            cooldown_frames: 30,
+            climb: GetUp {
+                frames: 32,
+                rise_frames: 16,
+                move_frames: 32,
+                invulnerable_frames: 28,
+                distance: r(3, 10),
+            },
+            // Ends 1.6 m in; open for its last 10 frames.
+            roll: GetUp {
+                frames: 46,
+                rise_frames: 16,
+                move_frames: 36,
+                invulnerable_frames: 36,
+                distance: r(8, 5),
+            },
+            // Safe until the sweep comes out.
+            attack: GetUp {
+                frames: 46,
+                rise_frames: 16,
+                move_frames: 22,
+                invulnerable_frames: 23,
+                distance: r(3, 10),
+            },
+            jump_velocity: r(9, 50), // 0.18: ~1.9 m, 1 m above the floor
+            jump_speed: r(1, 50),
+        },
+        // Hitboxes were measured from the clips: the fist, the blade or
+        // rod, and the foot during the active frames, a little generous.
         moves: vec![
             // Quick poke: 16 frames (0.27 s).
             MoveDef {
@@ -208,6 +268,15 @@ pub fn default_character() -> CharacterDef {
                 active: 3,
                 recovery: 10,
                 landing_lag: 0,
+                hitboxes: vec![HitboxDef {
+                    first: 0,
+                    last: 2,
+                    aabb: Aabb::new(v(r(28, 100), r(58, 100)), v(r(18, 100), r(10, 100))),
+                    damage: Fx::from_int(3),
+                    base_knockback: r(55, 1000),
+                    knockback_scaling: r(3, 10_000),
+                    angle_deg: 70,
+                }],
             },
             // Big swing: 32 frames (0.53 s), slides when used from a run.
             MoveDef {
@@ -218,6 +287,15 @@ pub fn default_character() -> CharacterDef {
                 active: 4,
                 recovery: 18,
                 landing_lag: 0,
+                hitboxes: vec![HitboxDef {
+                    first: 0,
+                    last: 3,
+                    aabb: Aabb::new(v(r(37, 100), r(42, 100)), v(r(27, 100), r(36, 100))),
+                    damage: Fx::from_int(12),
+                    base_knockback: r(70, 1000),
+                    knockback_scaling: r(19, 10_000),
+                    angle_deg: 40,
+                }],
             },
             // Overhead swing: 24 frames (0.4 s), just fits a short hop.
             MoveDef {
@@ -228,8 +306,200 @@ pub fn default_character() -> CharacterDef {
                 active: 4,
                 recovery: 15,
                 landing_lag: 8,
+                hitboxes: vec![
+                    // The leg rising in front, then over and behind.
+                    HitboxDef {
+                        first: 0,
+                        last: 1,
+                        aabb: Aabb::new(v(r(12, 100), r(84, 100)), v(r(18, 100), r(24, 100))),
+                        damage: Fx::from_int(8),
+                        base_knockback: r(75, 1000),
+                        knockback_scaling: r(17, 10_000),
+                        angle_deg: 80,
+                    },
+                    HitboxDef {
+                        first: 2,
+                        last: 3,
+                        aabb: Aabb::new(v(r(-8, 100), r(90, 100)), v(r(20, 100), r(20, 100))),
+                        damage: Fx::from_int(8),
+                        base_knockback: r(75, 1000),
+                        knockback_scaling: r(17, 10_000),
+                        angle_deg: 80,
+                    },
+                ],
+            },
+            // Low sweep: 24 frames (0.4 s). Pops the target up for an aerial.
+            MoveDef {
+                name: "down_attack".into(),
+                input: MoveInput::Down,
+                aerial: false,
+                startup: 6,
+                active: 4,
+                recovery: 14,
+                landing_lag: 0,
+                hitboxes: vec![HitboxDef {
+                    first: 0,
+                    last: 3,
+                    aabb: Aabb::new(v(r(26, 100), r(11, 100)), v(r(20, 100), r(11, 100))),
+                    damage: Fx::from_int(7),
+                    base_knockback: r(75, 1000),
+                    knockback_scaling: r(10, 10_000),
+                    angle_deg: 78,
+                }],
+            },
+            // Split kick: 26 frames (0.43 s). Out for long and on both
+            // sides, launching each target away; weak after 3 frames.
+            MoveDef {
+                name: "neutral_air".into(),
+                input: MoveInput::Neutral,
+                aerial: true,
+                startup: 4,
+                active: 10,
+                recovery: 12,
+                landing_lag: 6,
+                hitboxes: vec![
+                    kick(0, 2, r(29, 100), r(44, 100), 8, 45),
+                    kick(0, 2, r(-27, 100), r(33, 100), 8, 135),
+                    kick(3, 9, r(29, 100), r(44, 100), 5, 45),
+                    kick(3, 9, r(-27, 100), r(33, 100), 5, 135),
+                ],
+            },
+            // Overhead tool swing: 30 frames (0.5 s). The hardest aerial;
+            // from a short hop it lands in its landing lag.
+            MoveDef {
+                name: "forward_air".into(),
+                input: MoveInput::Forward,
+                aerial: true,
+                startup: 8,
+                active: 4,
+                recovery: 18,
+                landing_lag: 12,
+                hitboxes: vec![
+                    // Overhead, then down in front.
+                    HitboxDef {
+                        first: 0,
+                        last: 0,
+                        aabb: Aabb::new(v(r(32, 100), r(94, 100)), v(r(14, 100), r(24, 100))),
+                        damage: Fx::from_int(11),
+                        base_knockback: r(70, 1000),
+                        knockback_scaling: r(18, 10_000),
+                        angle_deg: 42,
+                    },
+                    HitboxDef {
+                        first: 1,
+                        last: 3,
+                        aabb: Aabb::new(v(r(50, 100), r(47, 100)), v(r(29, 100), r(23, 100))),
+                        damage: Fx::from_int(11),
+                        base_knockback: r(70, 1000),
+                        knockback_scaling: r(18, 10_000),
+                        angle_deg: 42,
+                    },
+                ],
+            },
+            // Overhead arc: 26 frames (0.43 s). Reaches over the head, from
+            // in front to behind; sends straight up.
+            MoveDef {
+                name: "up_attack".into(),
+                input: MoveInput::Up,
+                aerial: false,
+                startup: 5,
+                active: 5,
+                recovery: 16,
+                landing_lag: 0,
+                hitboxes: vec![
+                    HitboxDef {
+                        first: 0,
+                        last: 1,
+                        aabb: Aabb::new(v(r(17, 100), r(92, 100)), v(r(24, 100), r(28, 100))),
+                        damage: Fx::from_int(8),
+                        base_knockback: r(80, 1000),
+                        knockback_scaling: r(14, 10_000),
+                        angle_deg: 86,
+                    },
+                    HitboxDef {
+                        first: 2,
+                        last: 4,
+                        aabb: Aabb::new(v(r(-28, 100), r(88, 100)), v(r(32, 100), r(24, 100))),
+                        damage: Fx::from_int(8),
+                        base_knockback: r(80, 1000),
+                        knockback_scaling: r(14, 10_000),
+                        angle_deg: 94,
+                    },
+                ],
+            },
+            // Mule kick: 28 frames (0.47 s). The strongest aerial, but only
+            // behind.
+            MoveDef {
+                name: "back_air".into(),
+                input: MoveInput::Back,
+                aerial: true,
+                startup: 7,
+                active: 4,
+                recovery: 17,
+                landing_lag: 10,
+                hitboxes: vec![HitboxDef {
+                    first: 0,
+                    last: 3,
+                    aabb: Aabb::new(v(r(-31, 100), r(49, 100)), v(r(19, 100), r(13, 100))),
+                    damage: Fx::from_int(12),
+                    base_knockback: r(75, 1000),
+                    knockback_scaling: r(20, 10_000),
+                    angle_deg: 142,
+                }],
+            },
+            // Double stomp: 32 frames (0.53 s). Drives a target in the air
+            // straight down; one on the floor bounces.
+            MoveDef {
+                name: "down_air".into(),
+                input: MoveInput::Down,
+                aerial: true,
+                startup: 9,
+                active: 5,
+                recovery: 18,
+                landing_lag: 14,
+                hitboxes: vec![HitboxDef {
+                    first: 0,
+                    last: 4,
+                    aabb: Aabb::new(v(r(3, 100), r(6, 100)), v(r(17, 100), r(15, 100))),
+                    damage: Fx::from_int(10),
+                    base_knockback: r(60, 1000),
+                    knockback_scaling: r(14, 10_000),
+                    angle_deg: 270,
+                }],
+            },
+            // The low sweep, out of a ledge hang: clears the space in front.
+            MoveDef {
+                name: "ledge_attack".into(),
+                input: MoveInput::Ledge,
+                aerial: false,
+                startup: 22,
+                active: 4,
+                recovery: 20,
+                landing_lag: 0,
+                hitboxes: vec![HitboxDef {
+                    first: 0,
+                    last: 3,
+                    aabb: Aabb::new(v(r(26, 100), r(14, 100)), v(r(22, 100), r(14, 100))),
+                    damage: Fx::from_int(8),
+                    base_knockback: r(85, 1000),
+                    knockback_scaling: r(9, 10_000),
+                    angle_deg: 45,
+                }],
             },
         ],
+    }
+}
+
+/// One foot of the split kick, out for frames `first..=last`.
+fn kick(first: u16, last: u16, x: Fx, y: Fx, damage: i32, angle_deg: u16) -> HitboxDef {
+    HitboxDef {
+        first,
+        last,
+        aabb: Aabb::new(v(x, y), v(r(17, 100), r(13, 100))),
+        damage: Fx::from_int(damage),
+        base_knockback: r(8 * damage, 1000),
+        knockback_scaling: r(12, 10_000),
+        angle_deg,
     }
 }
 

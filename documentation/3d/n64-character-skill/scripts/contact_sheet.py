@@ -3,11 +3,14 @@
 
   python3 contact_sheet.py explorer.glb --anim walk --frames 6 --out walk_sheet.png
   python3 contact_sheet.py explorer.glb --out rest_sheet.png          # bind pose only
+  python3 contact_sheet.py explorer.glb --anim walk_inplace --views side,iso --out walk.gif [--speed 0.25]
 
 Rows = views (front, side, back, iso), columns = evenly spaced frames.
 COLOR_0 is linear (glTF rule) and is converted to sRGB for display.
 Shading follows the engine rule: colour = mix(vertex_color, texture, texture_alpha)
 for decals, vertex_color * texture for tiled parts, times (ambient + diffuse), bilinear texture filtering, Gouraud lighting.
+A .gif plays the clip at its real speed (views side by side); --speed 0.25 slows it down.
+Loops repeat; one-shots pause on their last pose.
 Root motion is removed from framing so the character stays centred; the
 label shows how far the root has travelled.
 """
@@ -166,6 +169,29 @@ def render(meshes, view_dir, center, extent, size):
     return (img * 255).astype(np.uint8)
 
 
+GIF_STEP = 0.03  # GIF delays come in 10 ms steps; 30 ms is close to 30 fps
+
+
+def save_gif(tiles, times, views, size, path, hold):
+    """One frame per time, the views side by side."""
+    W, H = size
+    frames = []
+    for t in times:
+        im = Image.new("RGB", (W * len(views), H))
+        for i, v in enumerate(views):
+            im.paste(Image.fromarray(tiles[t, v]), (i * W, 0))
+        frames.append(im)
+    # One palette for the whole clip, so colours don't flicker.
+    strip = Image.new("RGB", (W * len(views), H * min(len(frames), 8)))
+    for i in range(strip.height // H):
+        strip.paste(frames[i * len(frames) // (strip.height // H)], (0, i * H))
+    pal = strip.quantize(96)
+    frames = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in frames]
+    ms = [round(GIF_STEP * 1000)] * len(frames)
+    ms[-1] += hold
+    frames[0].save(path, save_all=True, append_images=frames[1:], duration=ms, loop=0)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("glb")
@@ -174,8 +200,12 @@ def main():
     ap.add_argument("--times", help="exact times to render, e.g. 0,0.28,0.38,0.5 (use your key times)")
     ap.add_argument("--views", default="front,side,back,iso")
     ap.add_argument("--size", default="170x210")
+    ap.add_argument("--speed", type=float, default=1.0, help="GIF playback speed, e.g. 0.25")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
+    gif = a.out.lower().endswith(".gif")
+    if gif and not a.anim:
+        raise SystemExit("a .gif needs --anim")
     W, H = (int(x) for x in a.size.split("x"))
     g, b, skin, ibm, prims = load(a.glb)
     root_node = skin["joints"][0]
@@ -186,7 +216,8 @@ def main():
             raise SystemExit(f"no animation '{a.anim}'; have {[x.get('name') for x in g.get('animations', [])]}")
         end = max(read_accessor(g, b, s["input"]).max() for s in anim["samplers"])
         loop = anim.get("extras", {}).get("loop", True)
-        times = list(np.linspace(0, end, a.frames, endpoint=not loop))
+        frames = max(2, round(end / a.speed / GIF_STEP) + (not loop)) if gif else a.frames
+        times = list(np.linspace(0, end, frames, endpoint=not loop))
         if a.times:
             times = [float(x) for x in a.times.split(",")]
     bind_pos = np.vstack([p["POSITION"] for p in prims])
@@ -207,6 +238,17 @@ def main():
         lo2, hi2 = np.minimum(lo2, allp.min(0)), np.maximum(hi2, allp.max(0))
     extent = max(extent, (hi2[1] - lo2[1]) * 1.15)
     base_center[1] = (lo2[1] + hi2[1]) / 2
+    if gif:
+        tiles = {}
+        for t in times:
+            pts, travel = posed[t]
+            meshes = [(p, n, pr["COLOR_0"], pr["TEXCOORD_0"], pr["tex"], pr["blend"])
+                      for pr, (p, n) in zip(prims, pts)]
+            for v in views:
+                tiles[t, v] = render(meshes, VIEWS[v], base_center + [travel[0], 0, travel[2]], extent, (W, H))
+        save_gif(tiles, times, views, (W, H), a.out, 0 if loop else 500)
+        print(f"ok {a.out} ({len(views)} views, {len(times)} frames)")
+        return
     sheet = Image.new("RGB", (W * len(times), (H + 16) * len(views)), (255, 255, 255))
     draw = ImageDraw.Draw(sheet)
     for ci, t in enumerate(times):

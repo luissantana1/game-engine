@@ -6,13 +6,14 @@
 use ecs_core::world::World;
 use fighter_sim::{Action, Facing, Fighter, Fx, Rules, Vec2Fx, spawn_match, step};
 use rollback_net::input::{
-    INPUT_DOWN, INPUT_DOWN_FLICK, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_WALK,
+    INPUT_ATTACK, INPUT_DOWN, INPUT_DOWN_FLICK, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_WALK,
 };
 
 /// Down as a key gives it: pressed and flicked.
 const DOWN: u32 = (INPUT_DOWN | INPUT_DOWN_FLICK) as u32;
 /// A slow stick push: down without the flick.
 const PUSH_DOWN: u32 = INPUT_DOWN as u32;
+const ATTACK: u32 = INPUT_ATTACK as u32;
 const JUMP: u32 = INPUT_JUMP as u32;
 const LEFT: u32 = INPUT_LEFT as u32;
 const RIGHT: u32 = INPUT_RIGHT as u32;
@@ -110,6 +111,54 @@ fn get_running(world: &mut World, id: u64, rules: &Rules) -> Fighter {
     f
 }
 
+/// What a fighter does on the first free frame after landing, with
+/// `inputs[n]` held on frame n of the lag (the last one goes on).
+fn after_landing(inputs: &[u32]) -> Fighter {
+    let (mut world, id, rules) = one_fighter();
+    put_in_air(&mut world, id, Fx::ZERO, fx(1));
+    while !fighter(&world, id).grounded {
+        step(&mut world, &[0], &rules);
+    }
+    let lag = rules.character.landing_lag_frames as usize;
+    for n in 0..lag {
+        assert_eq!(fighter(&world, id).action, Action::Landing, "frame {n}");
+        step(&mut world, &[inputs[n.min(inputs.len() - 1)]], &rules);
+    }
+    fighter(&world, id)
+}
+
+#[test]
+fn presses_during_landing_lag_act_on_the_first_free_frame() {
+    let is_attack = |a: Action| matches!(a, Action::Attack { .. });
+    assert_eq!(after_landing(&[0]).action, Action::Idle);
+    // Tapped on any frame of the lag, also when let go again.
+    assert_eq!(after_landing(&[JUMP, 0]).action, Action::JumpSquat);
+    assert_eq!(after_landing(&[0, 0, JUMP, 0]).action, Action::JumpSquat);
+    assert_eq!(after_landing(&[0, 0, 0, JUMP]).action, Action::JumpSquat);
+    assert!(is_attack(after_landing(&[ATTACK, 0]).action));
+    // The newest press wins.
+    assert_eq!(after_landing(&[ATTACK, JUMP, 0]).action, Action::JumpSquat);
+    assert!(is_attack(after_landing(&[JUMP, ATTACK, 0]).action));
+    // A direction pressed and held dashes; let go again, it does nothing.
+    let f = after_landing(&[0, LEFT]);
+    assert_eq!((f.action, f.facing), (Action::Dash, Facing::Left));
+    assert_eq!(after_landing(&[LEFT, 0]).action, Action::Idle);
+    assert_eq!(after_landing(&[0, LEFT | WALK]).action, Action::Walk);
+}
+
+#[test]
+fn a_landing_press_is_used_only_once() {
+    let (mut world, id, rules) = one_fighter();
+    put_in_air(&mut world, id, Fx::ZERO, fx(1));
+    while !fighter(&world, id).grounded {
+        step(&mut world, &[0], &rules);
+    }
+    run(&mut world, id, &rules, JUMP, 1);
+    let f = run(&mut world, id, &rules, 0, 10);
+    assert!(!f.grounded, "jumped");
+    land_and_settle(&mut world, id, &rules);
+}
+
 #[test]
 fn falls_and_lands_on_the_platform_with_landing_lag() {
     let (mut world, id, rules) = one_fighter();
@@ -128,12 +177,10 @@ fn falls_and_lands_on_the_platform_with_landing_lag() {
     // 3 m: 15 frames speeding up to 0.12/frame (0.9 m), then ~18 more.
     assert!((31..=35).contains(&frames), "{frames} frames to land");
 
-    // Jump is ignored during landing lag, then works.
+    // Nothing comes out during landing lag; the first free frame acts.
     let lag = rules.character.landing_lag_frames as usize;
-    let f = run(&mut world, id, &rules, JUMP, lag - 1);
-    assert_eq!(f.action, Action::Landing, "no jumpsquat during lag");
-    run(&mut world, id, &rules, 0, 1);
-    assert_eq!(fighter(&world, id).action, Action::Idle);
+    let f = run(&mut world, id, &rules, 0, lag - 1);
+    assert_eq!(f.action, Action::Landing);
     step(&mut world, &[JUMP], &rules);
     assert_eq!(fighter(&world, id).action, Action::JumpSquat);
     let f = run(&mut world, id, &rules, 0, 40);
@@ -449,11 +496,16 @@ fn landing_with_a_direction_held_walks_and_a_new_press_dashes() {
     let c = &rules.character;
     full_jump(&mut world, id, &rules, RIGHT);
     let mut n = 0;
-    while fighter(&world, id).action != Action::Idle || !fighter(&world, id).grounded {
+    while matches!(
+        fighter(&world, id).action,
+        Action::Jump | Action::Fall | Action::Landing
+    ) {
         step(&mut world, &[RIGHT], &rules);
         n += 1;
         assert!(n < 100);
     }
+    let f = fighter(&world, id);
+    assert_eq!(f.action, Action::Walk, "on the first free frame");
     let f = run(&mut world, id, &rules, RIGHT, 40);
     assert_eq!(f.action, Action::Walk, "held from the air: walks");
     assert_eq!(f.velocity.x, c.walk_speed, "building to full walk speed");
@@ -775,7 +827,8 @@ fn checksum(world: &World) -> u64 {
 
 #[test]
 fn same_inputs_give_identical_checksums() {
-    let rules = Rules::default();
+    let mut rules = Rules::default();
+    rules.flow.countdown_frames = 0;
     let inputs = random_inputs(7, 600, 4);
     let run = || {
         let mut world = World::new();
@@ -801,7 +854,8 @@ fn rollback_resimulation_matches() {
     use rollback_net::schedule::RollbackSchedule;
     use rollback_net::{DesyncDetection, FrameInputs, PlayerInput, SessionBuilder};
 
-    let rules = Rules::default();
+    let mut rules = Rules::default();
+    rules.flow.countdown_frames = 0;
     let mut schedule = RollbackSchedule::new();
     fighter_sim::add_systems(&mut schedule, rules.clone());
     let mut session = SessionBuilder::new()

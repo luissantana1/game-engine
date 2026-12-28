@@ -25,11 +25,11 @@ Everything lives in this skill folder:
 | `scripts/assemble.py` | Sculta parts .glb + textures -> one rigidly skinned .glb |
 | `scripts/make_texture.py` | Text pixel grid (JSON) -> small RGBA PNG |
 | `scripts/animate.py` | Pose-keyframe JSON clips -> glTF animations |
-| `scripts/contact_sheet.py` | CPU renderer: views x frames grid PNG for checking your work |
+| `scripts/contact_sheet.py` | CPU renderer: views x frames grid PNG for checking poses, or a GIF of a clip in motion |
 | `scripts/validate.js` | Khronos glTF validator |
 | `scripts/check_states.py` | Validates a `<name>.states.json` state machine against its .glb |
 | `engine/` | Engine side: `ENGINE_INTEGRATION.md` (asset contract, events, states format), Rust runtime crate `n64_anim/`, Vulkan shaders |
-| `animations/` | Shared clips (`idle.json`, `walk.json`, `walk_fast.json`, `run.json`, `dash.json`, `skid.json`, `teeter.json`, `jump.json`, `chop.json`, `jab.json`, `up_air.json`). Add new clips here. |
+| `animations/` | Shared clips (`idle.json`, `walk.json`, `walk_fast.json`, `run.json`, `dash.json`, `skid.json`, `teeter.json`, `jump.json`, `chop.json`, `cast.json` (the fisherman's own forward attack), `jab.json`, `up_air.json`, `down_attack.json`, `neutral_air.json`, `forward_air.json`, `cast_air.json` (forward_air for the fisherman's rod), `up_attack.json`, `cast_up.json` (up_attack for the rod), `back_air.json`, `down_air.json`, `shield.json`, `spot_dodge.json`, `roll.json`, `air_dodge.json`, `helpless.json`, `dizzy.json`, `grab.json`, `hold.json`, `pummel.json`, `throw_forward.json`, `throw_back.json`, `throw_up.json`, `throw_down.json`, `grabbed.json`, `thrown.json`, `slammed.json`, `grab_release.json`, `ledge_attack.json`, `ledge_roll.json`, `hurt.json`, `ledge_hang.json`, `ledge_climb.json`). Add new clips here. |
 | `examples/` | Worked characters: `explorer.*` (basic) and `farmer/` (straw hat, plaid tiled shirt, held machete), `fisherman/` (bucket hat, striped tiled shirt, rubber boots, held rod) |
 
 Start every new character by reading `examples/explorer.sculta`,
@@ -227,7 +227,14 @@ examples. The essentials:
 - `keys` hold key poses: `"rot": {bone: [x, y, z] degrees}`,
   `"move": {bone: [x, y, z] metres}` (offset from rest).
 - Each key's `"ease"` shapes the segment that starts at it: `inout` (default),
-  `in`, `out`, `linear`, `hold`.
+  `in`, `out`, `linear`, `hold`. With `"smooth": true` only `hold` and `linear` matter.
+- `"smooth": true` (use it for every new clip): motion flows *through* the key
+  poses instead of stopping at each one. Stop-and-go is what makes a clip look stiff.
+- `"lag": {"head": 0.03, "forearm": 0.03}`: seconds a bone trails behind the
+  body, so everything doesn't arrive at once. 0.015-0.05 for fast moves, up to 0.14 for idle.
+- `"ground": "feet"` keeps the lowest sole exactly on the floor (idle, walks,
+  standing attacks); `"clamp"` only stops it sinking below (runs, jumps). It is
+  measured on each character's own shoes, so `hips` only needs the bob.
 - `{"t": 0.5, "mirror": 0}` copies key 0 with left and right swapped. Author
   half a walk or run cycle and mirror it.
 - `"loop": true` closes the loop exactly. Put travel on `root`, keyed at `t=0`
@@ -255,24 +262,31 @@ Animation craft for this style:
 
 - Think in key poses first (contact, passing, extreme, anticipation, follow-through),
   then timing. 2-5 keys per second is plenty. N64 motion is snappy, not floaty.
-- Exaggerate: 20-35 degree limb swings, clear silhouettes, a hip bob of 1-2 cm.
+- Exaggerate: 30-60 degree limb swings, clear silhouettes, a hip bob of 2-5 cm. Twist the hips and
+  `spine` against each other, and turn the `head` back so the face still looks ahead. When the body
+  twists into a hit, turn the striking `upperarm` back with Y so the hit still points forward.
 - Respect joint limits: knees and elbows bend one way only (shin +X, forearm -X), 0-120 degrees.
 - Feet must not slide or sink while planted. Check the side view across frames.
-- Typical clip set: idle (2 s loop), walk (1 s loop), walk_fast (0.5 s loop, 1.05 m: the walk at full speed), run (0.4 s loop, see `animations/run.json`),
+- Typical clip set: idle (2 s loop), walk (1 s loop), walk_fast (0.5 s loop, 1.28 m: the walk at full speed), run (0.4 s loop, see `animations/run.json`),
   dash (0.2 s one-shot ending on the run's first contact pose), skid (0.3 s, brake/turn),
   teeter (0.8 s loop at platform edges),
   jump (start, loop, land), attack (0.5 s), hit (0.3 s), death (1 s, no loop).
-- One-shot clips (`"loop": false`) start and end at rest (all zeros) and list
+- One-shot clips (`"loop": false`) start and end on the ready stance (the first
+  key of `animations/idle.json`; airborne moves use the falling pose) and list
   every bone they move in the first and last keys, so they blend into idle.
+- Very fast attacks (startup under about 5 frames, like `animations/jab.json`) start already
+  coiled instead, so the button press shows on its first frame.
+- Root travel must match the planted foot: measure how far the sole moves back
+  while it is on the floor over one cycle, and use that. Otherwise the feet slide.
   `animations/chop.json` (right-hand tool chop: anticipation, hit, follow-through,
   recover) is the reference for attacks, and `animations/jump.json` (crouch,
   takeoff, apex, contact, absorb) is the reference for airborne moves. Vertical
   motion goes on `hips`; while a foot is planted keep thigh + shin + foot = 0
-  (X angles) so it stays flat, and lower the hips by the amount the bent leg shortens. Put a `comment` on each key saying what
+  (X angles) so it stays flat, and set `"ground"` so the hips follow the bent legs. Put a `comment` on each key saying what
   the pose is.
 
 **Frame events.** Every clip that gameplay reacts to gets an `events` list
-(`{"t": 0.38, "name": "hit", "data": {...}}`), written at the exact key time of
+(`{"t": 0.16667, "name": "hit", "data": {...}}`), written at the exact key time of
 the moment: `footstep_l`/`footstep_r` at foot contacts, `swing` and `hit` for
 attacks (put the striking bone and reach in `data`), `takeoff`/`apex`/`land`
 for jumps, and `cancel_window` where the move may be interrupted. The engine
@@ -303,9 +317,13 @@ python3 scripts/check_states.py <name>.states.json    # must print "ok": true
 ```bash
 node scripts/validate.js <name>.glb                       # must be 0 errors
 python3 scripts/contact_sheet.py <name>.glb --out rest.png --views front,side,back,iso
-python3 scripts/contact_sheet.py <name>.glb --anim walk --frames 8 --out walk.png
-python3 scripts/contact_sheet.py <name>.glb --anim chop --times 0,0.28,0.38,0.5,0.8 --out chop_keys.png
+python3 scripts/contact_sheet.py <name>.glb --anim walk_inplace --frames 8 --out /tmp/walk.png
+python3 scripts/contact_sheet.py <name>.glb --anim chop --times 0,0.1,0.167,0.233,0.533 --out /tmp/chop_keys.png
+python3 scripts/contact_sheet.py <name>.glb --anim walk_inplace --views side,iso --out walk.gif   # one per clip
 ```
+
+Use the PNG sheets to check poses, and keep a GIF of each clip in the character's
+folder as its preview (real speed; add `--speed 0.25` for slow motion).
 
 Evenly spaced frames can miss the important instant of a fast move (the hit of an
 attack). Always also render your **key times** with `--times`.
@@ -342,7 +360,7 @@ The final `<name>.glb` contains:
   texels are stored as white, so plain glTF viewers still look right.
 - `tile_<n>` materials: `baseColorTexture`, sampler LINEAR/LINEAR, REPEAT,
   `extras.n64.blend = "multiply"` (standard glTF behaviour: texture x COLOR_0).
-- Animations: LINEAR samplers baked at 30 fps. `extras.loop` and
+- Animations: LINEAR samplers baked at the clip's `fps` (60 for the shared clips). `extras.loop` and
   `extras.root_motion` are set on each clip.
 
 Fragment shading the engine should use (this matches contact_sheet.py):

@@ -6,18 +6,23 @@ use rollback_net::input::{INPUT_DOWN, INPUT_UP};
 
 use crate::action::Action;
 use crate::defaults::CharacterDef;
-use crate::math::Facing;
+use crate::fx::Fx;
+use crate::math::{Aabb, Facing};
 use crate::movement::set_action;
 use crate::state::Fighter;
 
-/// The direction a move is bound to. Forward is either side: a ground
-/// attack turns to face the held direction first.
+/// The direction a move is bound to. On the ground either side is
+/// forward: the attack turns to face the held direction first. In the air
+/// the side away from the facing is back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoveInput {
     Neutral,
     Forward,
+    Back,
     Up,
     Down,
+    /// Getting up from a ledge; never picked by a direction.
+    Ledge,
 }
 
 /// One move's frame data. It lasts `startup + active + recovery` frames,
@@ -37,6 +42,28 @@ pub struct MoveDef {
     /// Landing lag when an aerial is cut short by landing (unused on the
     /// ground).
     pub landing_lag: u16,
+    /// What hits, during the active frames. When several touch the same
+    /// target on one frame, the first counts.
+    pub hitboxes: Vec<HitboxDef>,
+}
+
+/// One area of a move that hits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HitboxDef {
+    /// First and last frame it is out, counted from the move's first
+    /// active frame (0), so changing the startup doesn't move it.
+    pub first: u16,
+    pub last: u16,
+    /// Relative to the fighter's position, facing right.
+    pub aabb: Aabb,
+    /// Percent added to the target's damage.
+    pub damage: Fx,
+    /// Launch speed (per frame) before damage counts.
+    pub base_knockback: Fx,
+    /// Launch speed added per percent of the target's damage.
+    pub knockback_scaling: Fx,
+    /// Launch direction: 0 = the way the attacker faces, 90 = up.
+    pub angle_deg: u16,
 }
 
 /// The part of a move a frame belongs to.
@@ -67,10 +94,17 @@ impl MoveDef {
 }
 
 /// The move an attack press starts, as an index into `moves`. A held up or
-/// down wins over a side, then neutral; if the character has no move for
+/// down wins over a side, then neutral. `dir` is the held side, `facing`
+/// the fighter's (a character without a back move uses its forward one); if the character has no move for
 /// any of those, its first move for the ground (or the air) comes out, so
 /// the button always does something.
-pub fn select_move(moves: &[MoveDef], aerial: bool, dir: i32, buttons: u32) -> Option<u8> {
+pub fn select_move(
+    moves: &[MoveDef],
+    aerial: bool,
+    dir: i32,
+    facing: Facing,
+    buttons: u32,
+) -> Option<u8> {
     let up = buttons & INPUT_UP as u32 != 0;
     let down = buttons & INPUT_DOWN as u32 != 0;
     let find = |input: MoveInput| {
@@ -81,20 +115,25 @@ pub fn select_move(moves: &[MoveDef], aerial: bool, dir: i32, buttons: u32) -> O
     [
         (up && !down, MoveInput::Up),
         (down && !up, MoveInput::Down),
+        (aerial && dir == -facing.sign(), MoveInput::Back),
         (dir != 0, MoveInput::Forward),
         (true, MoveInput::Neutral),
     ]
     .into_iter()
     .filter(|(held, _)| *held)
     .find_map(|(_, input)| find(input))
-    .or_else(|| moves.iter().position(|m| m.aerial == aerial))
+    .or_else(|| {
+        moves
+            .iter()
+            .position(|m| m.aerial == aerial && m.input != MoveInput::Ledge)
+    })
     .and_then(|i| u8::try_from(i).ok())
 }
 
 /// Start the move for this input, if the character has one. On the ground
 /// the fighter turns to a held side; in the air facing never changes.
 pub fn start(f: &mut Fighter, dir: i32, buttons: u32, c: &CharacterDef) -> bool {
-    let Some(mv) = select_move(&c.moves, !f.grounded, dir, buttons) else {
+    let Some(mv) = select_move(&c.moves, !f.grounded, dir, f.facing, buttons) else {
         return false;
     };
     if f.grounded {
@@ -106,7 +145,14 @@ pub fn start(f: &mut Fighter, dir: i32, buttons: u32, c: &CharacterDef) -> bool 
         set_action(f, Action::Aerial { mv });
     }
     f.attack_id = f.attack_id.wrapping_add(1);
+    f.hit_mask = 0;
     true
+}
+
+/// The attack out of a ledge hang, if the character has one.
+pub fn ledge_move(c: &CharacterDef) -> Option<u8> {
+    let i = c.moves.iter().position(|m| m.input == MoveInput::Ledge)?;
+    u8::try_from(i).ok()
 }
 
 /// The move a fighter is doing, if any.

@@ -37,6 +37,9 @@ var baseColorSamp: sampler;
 const MODE_PBR: u32 = 0u;
 const MODE_DECAL: u32 = 2u;
 const MODE_TILE: u32 = 3u;
+// Vertex colour drawn see-through by leaving out pixels in a fixed pattern
+// ("screen door"), denser toward the outline: a bubble.
+const MODE_BUBBLE: u32 = 4u;
 
 fn fresnel_schlick(cos_theta: f32, F0: vec3<f32>) -> vec3<f32> {
     return F0 + (1.0 - F0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
@@ -110,11 +113,28 @@ fn main(
     @location(5) fragRoughness: f32,
     @location(6) @interpolate(flat) fragMaterialMode: u32,
     @location(7) fragVertexColor: vec4<f32>,
+    @builtin(position) fragPixel: vec4<f32>,
 ) -> @location(0) vec4<f32> {
     let N = normalize(fragNormal);
     // Sample before branching: texture sampling needs uniform control flow.
     let texColor = textureSample(baseColorTex, baseColorSamp, fragTexCoord);
 
+    // Camera position in world space: for a rigid view matrix [R | t],
+    // the eye is -R^T * t.
+    let view_rot = mat3x3<f32>(scene.view[0].xyz, scene.view[1].xyz, scene.view[2].xyz);
+    let camera_pos = -(transpose(view_rot) * scene.view[3].xyz);
+    let V = normalize(camera_pos - fragWorldPos + 1e-8);
+
+    if (fragMaterialMode == MODE_BUBBLE) {
+        let px = vec2<u32>(fragPixel.xy);
+        let rim = 1.0 - abs(dot(N, V));
+        let half_of_them = (px.x + px.y) % 2u == 0u;
+        let quarter = px.x % 2u == 0u && px.y % 2u == 0u;
+        if (!select(quarter, half_of_them, rim > 0.4) && rim < 0.75) {
+            discard;
+        }
+        return fragVertexColor;
+    }
     if (fragMaterialMode != MODE_PBR) {
         // N64 look: vertex colour (with baked shading), combined with the
         // texture per the material, then simple Lambert from the key light:
@@ -135,12 +155,6 @@ fn main(
         let diffuse = max(dot(N, L), 0.0);
         return vec4<f32>(albedo * (0.55 + 0.45 * diffuse), fragVertexColor.a);
     }
-
-    // Camera position in world space: for a rigid view matrix [R | t],
-    // the eye is -R^T * t.
-    let view_rot = mat3x3<f32>(scene.view[0].xyz, scene.view[1].xyz, scene.view[2].xyz);
-    let camera_pos = -(transpose(view_rot) * scene.view[3].xyz);
-    let V = normalize(camera_pos - fragWorldPos + 1e-8);
 
     let baseColor = fragColor.rgb * texColor.rgb * fragVertexColor.rgb;
 

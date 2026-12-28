@@ -85,14 +85,14 @@ impl Gamepads {
 
     /// Input bits from the `index`-th connected gamepad (in connection
     /// order), or 0 if there is none.
-    pub fn pad_bits(&self, index: usize) -> u8 {
+    pub fn pad_bits(&self, index: usize) -> u16 {
         self.pads
             .get(index)
             .map_or(0, |(_, pad, flick)| pad_bits(&read_state(pad, flick)))
     }
 
     /// Input bits from every connected gamepad combined (one local player).
-    pub fn input_bits(&self) -> u8 {
+    pub fn input_bits(&self) -> u16 {
         self.pads.iter().fold(0, |bits, (_, pad, flick)| {
             bits | pad_bits(&read_state(pad, flick))
         })
@@ -108,6 +108,10 @@ fn read_state(pad: &Gamepad, flick: &DownFlick) -> PadState {
         south: pad.button(Button::South),
         west: pad.button(Button::West),
         left_shoulder: pad.button(Button::LeftShoulder),
+        right_shoulder: pad.button(Button::RightShoulder),
+        trigger: pad
+            .axis(Axis::TriggerLeft)
+            .max(pad.axis(Axis::TriggerRight)),
         left_x: pad.axis(Axis::LeftX),
         left_y: pad.axis(Axis::LeftY),
         stick_flicked_down: flick.flicked(),

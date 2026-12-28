@@ -165,14 +165,18 @@ impl Animation {
     /// [`Animation::evaluate`] instead falls back to identity, which collapses
     /// bones that only animate rotation onto their parent.
     pub fn evaluate_with_rest(&self, time: f32, rest: &RestPose) -> Matrix4<f32> {
-        let t = time.clamp(0.0, self.duration.max(0.0));
-        let position = sample_vec3(&self.position_keys, t, rest.translation);
-        let rotation = sample_quat(&self.rotation_keys, t, rest.rotation);
-        let scale = sample_vec3(&self.scale_keys, t, rest.scale);
+        self.sample_pose(time, rest).to_matrix()
+    }
 
-        Matrix4::from_translation(position)
-            * Matrix4::from(rotation)
-            * Matrix4::from_nonuniform_scale(scale.x, scale.y, scale.z)
+    /// Like [`Animation::evaluate_with_rest`], but as separate translation,
+    /// rotation and scale, which can be blended with another pose.
+    pub fn sample_pose(&self, time: f32, rest: &RestPose) -> RestPose {
+        let t = time.clamp(0.0, self.duration.max(0.0));
+        RestPose {
+            translation: sample_vec3(&self.position_keys, t, rest.translation),
+            rotation: sample_quat(&self.rotation_keys, t, rest.rotation),
+            scale: sample_vec3(&self.scale_keys, t, rest.scale),
+        }
     }
 
     /// Evaluate only the rotation at `time` (no translation, no scale).
@@ -209,6 +213,22 @@ impl Default for RestPose {
 }
 
 impl RestPose {
+    pub fn to_matrix(&self) -> Matrix4<f32> {
+        Matrix4::from_translation(self.translation)
+            * Matrix4::from(self.rotation)
+            * Matrix4::from_nonuniform_scale(self.scale.x, self.scale.y, self.scale.z)
+    }
+
+    /// Part of the way from `self` (0) to `to` (1). Rotations take the
+    /// short way round.
+    pub fn blend(&self, to: &RestPose, t: f32) -> RestPose {
+        RestPose {
+            translation: self.translation + (to.translation - self.translation) * t,
+            rotation: slerp(self.rotation, to.rotation, t),
+            scale: self.scale + (to.scale - self.scale) * t,
+        }
+    }
+
     /// Decompose a TRS matrix (no shear). A mirrored matrix (negative
     /// determinant) is represented with a negative X scale.
     pub fn from_matrix(m: &Matrix4<f32>) -> Self {

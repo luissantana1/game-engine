@@ -32,6 +32,18 @@ segment that STARTS at that key. With "loop": true the first key's values are
 repeated at t = duration, so loops close exactly. A clip that moves "root"
 also gets an "<name>_inplace" copy without root motion. Root travel is always
 linear and is never wrapped or mirrored: key it at t=0 and at t=duration.
+
+Fluid motion (clip-level options):
+  "smooth": true     Curves run THROUGH the keys instead of stopping at each
+      one. Keys only slow down where a bone turns round. Angles are followed as
+      written, so spins past 180 degrees work (-15, -135, -360). "ease" then only
+      matters as "hold" (freeze until the next key) or "linear".
+  "lag": {"head": 0.03, "forearm": 0.02}   Seconds a bone trails behind the
+      body (no _l/_r = both sides). One-shot clips still start and end on their
+      first and last key.
+  "ground": "feet" | "clamp"   Moves the hips so the lowest sole is exactly on
+      the floor ("feet", for clips that never leave it) or just never below it
+      ("clamp", for runs and jumps), measured on each character's own shoes.
 """
 import argparse
 import json
@@ -40,7 +52,8 @@ import sys
 
 import numpy as np
 
-from gltf_io import copy_document, read_glb
+from contact_sheet import load as load_model, pose_matrices, skin_prim
+from gltf_io import compact, copy_document, read_glb
 
 
 def euler_to_quat(deg):
@@ -98,6 +111,123 @@ def resolve(keys, bones):
     return out
 
 
+def smooth_curve(pts, times, duration, loop):
+    """Cubic curve through (t, value, ease) points, sampled at `times`."""
+    ts = np.array([p[0] for p in pts], float)
+    vs = np.array([p[1] for p in pts], float)
+    ease = [p[2] for p in pts]
+    if len(ts) == 1:
+        return np.repeat(vs, len(times), 0)
+    if loop:  # repeat the cycle on both sides; full turns carry over
+        turn = np.round((vs[-1] - vs[0]) / 360) * 360
+        ts = np.r_[ts - duration, ts, ts + duration]
+        vs = np.vstack([vs - turn, vs, vs + turn])
+        ease = ease * 3
+    h = np.diff(ts)
+    slope = np.diff(vs, axis=0) / h[:, None]
+    tan = np.zeros_like(vs)
+    for i in range(1, len(ts) - 1):
+        if "hold" in ease[i - 1:i + 1]:
+            continue
+        a, b = slope[i - 1], slope[i]
+        m = (a * h[i] + b * h[i - 1]) / (h[i - 1] + h[i])
+        if not loop:  # never overshoot a key: a hit pose stays the extreme
+            m = np.where(a * b <= 0, 0, np.sign(m) * np.minimum(abs(m), 3 * np.minimum(abs(a), abs(b))))
+        tan[i] = m
+    out = []
+    for t in times:
+        t = min(max(t, ts[0]), ts[-1])
+        j = min(max(int(np.searchsorted(ts, t + 1e-9, "right")) - 1, 0), len(ts) - 2)
+        u = min((t - ts[j]) / h[j], 1.0)
+        if ease[j] == "hold":
+            out.append(vs[j] if u < 1 else vs[j + 1])
+        elif ease[j] == "linear":
+            out.append(vs[j] + (vs[j + 1] - vs[j]) * u)
+        else:
+            out.append((2 * u**3 - 3 * u**2 + 1) * vs[j] + (u**3 - 2 * u**2 + u) * h[j] * tan[j]
+                       + (3 * u**2 - 2 * u**3) * vs[j + 1] + (u**3 - u**2) * h[j] * tan[j + 1])
+    return np.array(out)
+
+
+def lagged(times, lag, duration, loop):
+    if loop or lag <= 0:
+        return times - lag
+    # One-shots ease in and out of the delay so both end poses are exact.
+    ramp = min(3 * lag, duration / 2)
+    return times - lag * np.clip(np.minimum(times, duration - times) / ramp, 0, 1)
+
+
+def build_smooth_track(keys, bone, kind, duration, loop, fps, lag):
+    pts = sorted(((k["t"], k[kind][bone], k.get("ease", "smooth")) for k in keys if bone in k.get(kind, {})),
+                 key=lambda p: p[0])
+    if not pts:
+        return None
+    if loop:
+        pts = [p for p in pts if p[0] < duration - 1e-6]
+    times = np.linspace(0, duration, int(round(duration * fps)) + 1)
+    base = bone[:-2] if bone[-2:] in ("_l", "_r") else bone
+    vals = smooth_curve(pts, lagged(times, lag.get(bone, lag.get(base, 0)), duration, loop), duration, loop)
+    if kind == "rot":
+        vals = np.array([euler_to_quat(v) for v in vals])
+        for i in range(1, len(vals)):
+            if np.dot(vals[i - 1], vals[i]) < 0:
+                vals[i] = -vals[i]
+    return times.astype(np.float32), vals.astype(np.float32)
+
+
+def sole_heights(model, bones, tracks, count):
+    """Height of the lowest foot vertex on every frame, root travel ignored."""
+    g, _, skin, ibm, prims = model
+    names = [g["nodes"][j]["name"] for j in skin["joints"]]
+    feet = [names.index("foot_l"), names.index("foot_r")]
+    soles = []
+    for p in prims:
+        main = p["JOINTS_0"][np.arange(len(p["POSITION"])), p["WEIGHTS_0"].argmax(1)]
+        on = np.isin(main.astype(int), feet)
+        if on.any():
+            soles.append({k: p[k][on] for k in ("POSITION", "NORMAL", "JOINTS_0", "WEIGHTS_0")})
+    low = []
+    for i in range(count):
+        over = {}
+        for (b, kind), (_, vals) in tracks.items():
+            if b == "root":
+                continue
+            v = vals[i] if kind == "rot" else vals[i] + g["nodes"][bones[b]].get("translation", [0, 0, 0])
+            over.setdefault(bones[b], {})["rotation" if kind == "rot" else "translation"] = v
+        jm, _ = pose_matrices(g, skin, ibm, over)
+        low.append(min(skin_prim(p, jm)[0][:, 1].min() for p in soles))
+    return np.array(low)
+
+
+def build_tracks(clip, keys, bones, model):
+    """{(bone, "rot" | "move"): (times, values)} for every bone the clip drives."""
+    fps, dur, loop = clip.get("fps", 30), float(clip["duration"]), clip.get("loop", True)
+    lag = clip.get("lag", {})
+    for b in lag:
+        if b not in bones and b + "_l" not in bones:
+            sys.exit(f"{clip['name']}: unknown bone '{b}' in lag")
+    tracks = {}
+    for b in bones:
+        for kind in ("rot", "move"):
+            if clip.get("smooth") and b != "root":
+                tr = build_smooth_track(keys, b, kind, dur, loop, fps, lag)
+            else:
+                tr = build_track(keys, b, kind, dur, loop, fps)
+            if tr is not None:
+                tracks[b, kind] = tr
+    ground = clip.get("ground")
+    if ground not in (None, "feet", "clamp"):
+        sys.exit(f"{clip['name']}: ground must be 'feet' or 'clamp'")
+    if ground:
+        times = np.linspace(0, dur, int(round(dur * fps)) + 1).astype(np.float32)
+        low = sole_heights(model, bones, tracks, len(times))
+        if ground == "clamp":
+            low = np.minimum(low, 0)
+        move = tracks.get(("hips", "move"), (times, np.zeros((len(times), 3), np.float32)))[1]
+        tracks["hips", "move"] = (times, (move - np.outer(low, [0, 1, 0])).astype(np.float32))
+    return tracks
+
+
 def build_track(keys, bone, kind, duration, loop, fps):
     pts = [(k["t"], k[kind][bone], k.get("ease", "inout")) for k in keys if bone in k.get(kind, {})]
     if not pts:
@@ -150,6 +280,7 @@ def main():
     rest_t = {n: np.array(g["nodes"][j].get("translation", [0, 0, 0])) for n, j in bones.items()}
     g.setdefault("animations", [])
     made = []
+    model = load_model(a.inp)
     for path in a.anim:
         clip = json.load(open(path))
         fps, dur, loop = clip.get("fps", 30), float(clip["duration"]), clip.get("loop", True)
@@ -165,11 +296,12 @@ def main():
                 e["data"] = ev["data"]
             events.append(e)
         events.sort(key=lambda e: e["t"])
+        tracks = build_tracks(clip, keys, bones, model)
         variants = [(clip["name"], False)]
         if any("root" in k.get("move", {}) for k in keys):
             variants.append((clip["name"] + "_inplace", True))
         for name, inplace in variants:
-            g["animations"] = [an for an in g["animations"] if an.get("name") != name]
+            old = next((i for i, an in enumerate(g["animations"]) if an.get("name") == name), None)
             anim = {"name": name, "samplers": [], "channels": [],
                     "extras": {"loop": loop, "root_motion": not inplace and len(variants) > 1,
                                "duration": dur, "events": events}}
@@ -177,10 +309,9 @@ def main():
                 for kind, path_name in (("rot", "rotation"), ("move", "translation")):
                     if inplace and b == "root" and kind == "move":
                         continue
-                    tr = build_track(keys, b, kind, dur, loop, fps)
-                    if tr is None:
+                    if (b, kind) not in tracks:
                         continue
-                    times, vals = tr
+                    times, vals = tracks[b, kind]
                     if kind == "move":
                         vals = vals + rest_t[b].astype(np.float32)
                     ti = w.add(times[:, None], "SCALAR", minmax=True)
@@ -188,8 +319,12 @@ def main():
                     anim["samplers"].append({"input": ti, "output": vi, "interpolation": "LINEAR"})
                     anim["channels"].append({"sampler": len(anim["samplers"]) - 1,
                                              "target": {"node": node, "path": path_name}})
-            g["animations"].append(anim)
+            if old is None:
+                g["animations"].append(anim)
+            else:  # keep the clip order stable when a clip is rebuilt
+                g["animations"][old] = anim
             made.append(name)
+    compact(w)
     w.save(a.out)
     print(json.dumps({"ok": True, "out": a.out, "animations": [an["name"] for an in g["animations"]],
                       "added": made, "warnings": WARN}))

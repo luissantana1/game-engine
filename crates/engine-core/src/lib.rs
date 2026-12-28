@@ -3,8 +3,13 @@ pub mod args;
 pub mod characters;
 pub mod components;
 #[cfg(feature = "animation")]
+pub mod fight_camera;
+#[cfg(feature = "animation")]
 pub mod fighter_mode;
 pub mod fps;
+#[cfg(feature = "animation")]
+pub mod hud;
+pub mod key_taps;
 pub mod mod_entities;
 pub mod mod_loading;
 pub mod net;

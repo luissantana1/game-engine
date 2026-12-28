@@ -30,7 +30,7 @@ pub fn input_to_move_dir_system(world: &mut World, inputs: &FrameInputs, _meta: 
                 .map(|(_, input)| input)
                 .unwrap_or(&inputs.local)
         };
-        let (dx, dy) = direction(input.buttons as u8);
+        let (dx, dy) = direction(input.buttons as u16);
         if let Some(move_dir) = world.get_mut::<MoveDir>(id) {
             move_dir.dir = [dx, dy];
         }
@@ -222,39 +222,20 @@ fn auto_cycle_show_time(clip: &crate::components::SkeletalClip) -> f32 {
 /// [`animation_system`] on each fixed simulation step.
 #[cfg(feature = "animation")]
 pub fn bone_matrices_system(world: &mut World, dt: f32) -> Vec<(u32, Vec<cgmath::Matrix4<f32>>)> {
-    use animation::Animation;
-
     let mut ids: Vec<_> = world
         .query::<SkeletalMeshComponent>()
         .map(|(id, _)| id)
         .collect();
     ids.sort_unstable();
 
-    let rest = Animation::default();
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
         let Some(comp) = world.get_mut::<SkeletalMeshComponent>(id) else {
             continue;
         };
         comp.time += dt;
-        let bone_count = comp.skeletal.bone_count as usize;
-        // Every bone samples the clip at the same time; bones the clip does
-        // not animate keep their rest pose.
-        let (anims, t): (Vec<&Animation>, f32) = match comp.current() {
-            Some(clip) => (
-                (0..bone_count)
-                    .map(|i| clip.bones.get(i).and_then(Option::as_ref).unwrap_or(&rest))
-                    .collect(),
-                clip.sample_time(comp.time),
-            ),
-            None => (vec![&rest; bone_count], 0.0),
-        };
-        let times = vec![t; bone_count];
-        let matrices = comp
-            .skeletal
-            .evaluate_bone_transforms(&anims, &times)
-            .unwrap_or_default();
-        out.push((comp.bone_offset, matrices));
+        comp.advance_blend(dt);
+        out.push((comp.bone_offset, comp.bone_matrices()));
     }
     out
 }
@@ -310,7 +291,7 @@ mod tests {
     use rollback_net::input::{INPUT_RIGHT, INPUT_UP};
     use rollback_net::peer::PlayerInput;
 
-    fn frame_inputs_with_buttons(buttons: u8) -> FrameInputs {
+    fn frame_inputs_with_buttons(buttons: u16) -> FrameInputs {
         FrameInputs {
             frame: 0,
             local: PlayerInput {
@@ -620,6 +601,34 @@ mod tests {
             looping,
             events: Vec::new(),
         }
+    }
+
+    // Changing clips eases out of the pose on screen, also when the change
+    // comes in the middle of another blend; a plain `play` cuts.
+    #[cfg(feature = "animation")]
+    #[test]
+    fn clip_changes_blend_from_the_pose_on_screen() {
+        let mut c = one_bone_skeleton(0, vec![clip("a", 1.0, false), clip("b", 1.0, false)]);
+        let x = |c: &SkeletalMeshComponent| c.bone_matrices()[0].w.x;
+        c.time = 1.0;
+        assert!((x(&c) - 1.0).abs() < 1e-6, "end of a");
+
+        assert!(c.play_blended("b", 0.1));
+        assert!((x(&c) - 1.0).abs() < 1e-6, "still a's pose");
+        c.advance_blend(0.05);
+        assert!((x(&c) - 0.5).abs() < 1e-5, "halfway to b's start");
+
+        assert!(c.play_blended("a", 0.1));
+        assert!((x(&c) - 0.5).abs() < 1e-5, "no jump when interrupted");
+        c.advance_blend(0.1);
+        assert!(c.blend.is_none());
+        assert!(x(&c).abs() < 1e-6, "all a");
+
+        c.time = 1.0;
+        assert!(!c.play_blended("missing", 0.1));
+        assert!((x(&c) - 1.0).abs() < 1e-6, "unknown clip changes nothing");
+        assert!(c.play("b"));
+        assert!(x(&c).abs() < 1e-6, "play cuts");
     }
 
     // Two characters on screen: each skeleton is evaluated and keeps its own

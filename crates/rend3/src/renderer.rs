@@ -75,13 +75,12 @@ const VALIDATION_ENABLED: bool = cfg!(debug_assertions);
 const VALIDATION_LAYER: vk::ExtensionName =
     vk::ExtensionName::from_bytes(b"VK_LAYER_KHRONOS_validation");
 const DEVICE_EXTENSIONS: &[vk::ExtensionName] = &[vk::KHR_SWAPCHAIN_EXTENSION.name];
-const MAX_FRAMES_IN_FLIGHT: usize = 2;
+pub(crate) const MAX_FRAMES_IN_FLIGHT: usize = 2;
 
 // When false, disables MSAA (workaround for Intel Iris Xe driver crash
 // 0xC000041D: the gui overlay's cmd_begin_render_pass on the swapchain
-// image triggers the crash when MSAA is enabled).
-// Set to true to re-enable on GPUs with working MSAA support AND a
-// gui overlay fix for the cmd_begin_render_pass issue.
+// image triggers the crash when MSAA is enabled). The overlay itself is
+// drawn: it was off too for a while, but the crash needs MSAA.
 const MSAA_ENABLED: bool = false;
 
 const MAX_LIGHTS: usize = 8;
@@ -213,6 +212,10 @@ pub struct Renderer {
     render_finished_semaphores: [vk::Semaphore; MAX_FRAMES_IN_FLIGHT],
     in_flight_fences: [vk::Fence; MAX_FRAMES_IN_FLIGHT],
     current_frame: usize,
+    /// Counts swapchains and devices made, so the overlay can tell when
+    /// what it holds is out of date.
+    swapchain_generation: u64,
+    device_generation: u64,
     images_in_flight: Vec<vk::Fence>,
     depth_format: vk::Format,
     msaa_samples: vk::SampleCountFlags,
@@ -400,6 +403,8 @@ impl Renderer {
             render_finished_semaphores: [vk::Semaphore::null(); MAX_FRAMES_IN_FLIGHT],
             in_flight_fences: [vk::Fence::null(); MAX_FRAMES_IN_FLIGHT],
             current_frame: 0,
+            swapchain_generation: 0,
+            device_generation: 0,
             images_in_flight: Vec::new(),
             depth_format: vk::Format::UNDEFINED,
             msaa_samples: vk::SampleCountFlags::_1,
@@ -1050,17 +1055,23 @@ impl Renderer {
 
             device.cmd_end_render_pass(command_buffer);
 
-            if let Some(gui) = gui
-                && MSAA_ENABLED
-            {
+            // An overlay made before the device was lost can't be used.
+            let gui = gui.filter(|g| g.device_generation == self.device_generation);
+            let overlay_drawn = gui.is_some();
+            if let Some(gui) = gui {
                 gui.record_render(
                     &device,
                     self.instance.as_ref().unwrap(),
                     self.physical_device,
                     command_buffer,
-                    image_index,
-                    self.swapchain_extent.width,
-                    self.swapchain_extent.height,
+                    &crate::gui::Target {
+                        image_views: &self.swapchain_image_views,
+                        image_index,
+                        width: self.swapchain_extent.width,
+                        height: self.swapchain_extent.height,
+                        swapchain_generation: self.swapchain_generation,
+                        frame: self.current_frame,
+                    },
                 );
             }
             // Note: gui.end_frame() is NOT called here. The caller
@@ -1069,7 +1080,8 @@ impl Renderer {
             // doesn't trip the "Forgot to call EndFrame()"
             // assertion.
 
-            if !MSAA_ENABLED {
+            // The overlay's render pass leaves the image ready to present.
+            if !MSAA_ENABLED && !overlay_drawn {
                 let present_barrier = vk::ImageMemoryBarrier::builder()
                     .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                     .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
@@ -1570,6 +1582,7 @@ impl Renderer {
         window: &Window,
         instance: &Instance,
     ) -> Result<(), RenderError> {
+        self.swapchain_generation += 1;
         let indices =
             Self::get_queue_family_indices(instance, self.physical_device, self.surface).unwrap();
         let caps = instance
@@ -3773,9 +3786,7 @@ impl Renderer {
             self.swapchain_format,
             self.depth_format,
             self.pipeline_cache,
-            &self.swapchain_image_views,
-            self.swapchain_extent.width,
-            self.swapchain_extent.height,
+            self.device_generation,
         )
     }
 
@@ -3784,7 +3795,10 @@ impl Renderer {
         // Drop ran first, or DEVICE_LOST prevented init), don't
         // panic - just leak the ImGui resources. A clean shutdown
         // is more important than a clean error message.
-        if let Some(device) = self.device.as_ref() {
+        if let Some(device) = self.device.as_ref()
+            && gui.device_generation == self.device_generation
+        {
+            let _ = device.device_wait_idle();
             gui.cleanup(device);
         }
     }
@@ -4007,6 +4021,7 @@ impl Renderer {
             // Step 1: destroy all device-dependent resources and
             // the logical device itself.
             reinit_step!(1, "cleanup + destroy_device", {
+                self.device_generation += 1;
                 if let Some(device) = self.device.take() {
                     let _ = device.device_wait_idle();
                     self.cleanup(&device, &instance);

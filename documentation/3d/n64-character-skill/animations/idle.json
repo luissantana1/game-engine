@@ -1,93 +1,26 @@
 {
  "name": "idle",
- "fps": 30,
- "duration": 2.0,
+ "fps": 60,
+ "duration": 1.2,
  "loop": true,
+ "smooth": true,
+ "lag": {"spine": 0.05, "upperarm": 0.09, "forearm": 0.14, "head": 0.1},
+ "ground": "feet",
+ "comment": "Ready stance: knees bent, left side forward, bouncing on the breath. Shoulders rise a little after the hips and the arms after that. One-shot moves start and end on this first pose.",
  "keys": [
-  {
-   "t": 0.0,
-   "rot": {
-    "spine": [
-     0,
-     0,
-     0
-    ],
-    "head": [
-     0,
-     0,
-     0
-    ],
-    "upperarm_l": [
-     0,
-     0,
-     4
-    ],
-    "upperarm_r": [
-     0,
-     0,
-     -4
-    ],
-    "forearm_l": [
-     -8,
-     0,
-     0
-    ],
-    "forearm_r": [
-     -8,
-     0,
-     0
-    ]
-   },
-   "move": {
-    "hips": [
-     0,
-     0,
-     0
-    ]
-   }
-  },
-  {
-   "t": 1.0,
-   "rot": {
-    "spine": [
-     -3,
-     0,
-     0
-    ],
-    "head": [
-     3,
-     4,
-     0
-    ],
-    "upperarm_l": [
-     0,
-     0,
-     7
-    ],
-    "upperarm_r": [
-     0,
-     0,
-     -7
-    ],
-    "forearm_l": [
-     -12,
-     0,
-     0
-    ],
-    "forearm_r": [
-     -12,
-     0,
-     0
-    ]
-   },
-   "move": {
-    "hips": [
-     0,
-     -0.006,
-     0
-    ]
-   }
-  }
- ],
- "events": []
+  {"t": 0.0, "comment": "low point, breathing out",
+   "rot": {"thigh_l": [-20, 0, 5], "shin_l": [32, 0, 0], "foot_l": [-12, 0, 0],
+           "thigh_r": [8, 0, -5], "shin_r": [24, 0, 0], "foot_r": [-32, 0, 0],
+           "upperarm_l": [-24, 0, 12], "forearm_l": [-62, 0, 0], "upperarm_r": [14, 0, -12],
+           "forearm_r": [-48, 0, 0], "hips": [0, -10, 0], "spine": [7, -6, 0],
+           "head": [-5, 15, 0]},
+   "move": {"hips": [0, 0, 0]}},
+  {"t": 0.6, "comment": "high point, chest up",
+   "rot": {"thigh_l": [-14, 0, 5], "shin_l": [22, 0, 0], "foot_l": [-8, 0, 0],
+           "thigh_r": [10, 0, -5], "shin_r": [14, 0, 0], "foot_r": [-24, 0, 0],
+           "upperarm_l": [-19, 0, 17], "forearm_l": [-70, 0, 0], "upperarm_r": [18, 0, -17],
+           "forearm_r": [-56, 0, 0], "hips": [0, -10, 0], "spine": [2, -4, 0],
+           "head": [-1, 13, 0]},
+   "move": {"hips": [0, 0, 0]}}
+ ]
 }

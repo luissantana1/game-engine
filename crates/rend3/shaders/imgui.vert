@@ -14,6 +14,7 @@ layout(location = 1) out vec4 out_color;
 
 void main() {
     out_uv = in_uv;
-    out_color = in_color;
+    // Colors are given in sRGB; the swapchain encodes linear ones.
+    out_color = vec4(pow(in_color.rgb, vec3(2.2)), in_color.a);
     gl_Position = vec4(in_pos * push.scale + push.translate, 0.0, 1.0);
 }

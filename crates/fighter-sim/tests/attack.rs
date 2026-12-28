@@ -110,21 +110,40 @@ fn direction_and_ground_or_air_pick_the_move() {
         (0, "jab"),
         (RIGHT, "forward_attack"),
         (LEFT, "forward_attack"),
-        (UP, "jab"), // no up attack on the ground yet
-        (UP | RIGHT, "forward_attack"),
+        (UP, "up_attack"),
+        (UP | RIGHT, "up_attack"),
+        (DOWN, "down_attack"),
+        (DOWN | RIGHT, "down_attack"),
     ] {
         let mut g = Game::new();
         g.run(buttons | ATTACK, 1);
         assert_eq!(g.name().as_deref(), Some(name), "ground {buttons:#x}");
     }
-    // The up-air is the only aerial so far, so every direction gives it.
-    for buttons in [UP, 0, RIGHT, DOWN] {
+    for (buttons, name) in [
+        (0, "neutral_air"),
+        (UP, "up_air"),
+        (RIGHT, "forward_air"),
+        (LEFT, "back_air"),
+        (UP | RIGHT, "up_air"),
+        (DOWN, "down_air"),
+        (DOWN | LEFT, "down_air"),
+    ] {
         let mut g = Game::airborne();
         let f = g.run(buttons | ATTACK, 1);
         assert!(matches!(f.action, Action::Aerial { .. }));
-        assert_eq!(g.name().as_deref(), Some("up_air"), "air {buttons:#x}");
+        assert_eq!(g.name().as_deref(), Some(name), "air {buttons:#x}");
     }
-    assert_eq!(select_move(&[], false, 0, 0), None);
+    assert_eq!(select_move(&[], false, 0, Facing::Right, 0), None);
+    // Back depends on the facing.
+    let mut g = Game::airborne();
+    g.world.get_mut::<Fighter>(g.id).unwrap().facing = Facing::Left;
+    g.run(RIGHT | ATTACK, 1);
+    assert_eq!(g.name().as_deref(), Some("back_air"));
+    // Without a back move, a side held in the air is the forward one.
+    let mut moves = g.rules.character.moves.clone();
+    moves.retain(|m| m.name != "back_air");
+    let i = select_move(&moves, true, -1, Facing::Right, 0).unwrap();
+    assert_eq!(moves[i as usize].name, "forward_air");
 }
 
 #[test]
@@ -201,7 +220,7 @@ fn sliding_off_an_edge_cancels_a_ground_attack() {
 #[test]
 fn an_aerial_keeps_gravity_drift_and_fast_fall_but_not_jumps() {
     let mut g = Game::airborne();
-    let start = g.run(ATTACK, 1);
+    let start = g.run(UP | ATTACK, 1);
     let f = g.run(RIGHT, 2);
     assert!(f.velocity.x > start.velocity.x && f.velocity.y < start.velocity.y);
     let f = g.run(RIGHT | JUMP, 1);
@@ -220,7 +239,7 @@ fn an_aerial_keeps_gravity_drift_and_fast_fall_but_not_jumps() {
 fn landing_cuts_an_aerial_into_its_own_landing_lag() {
     let mut g = Game::airborne();
     g.world.get_mut::<Fighter>(g.id).unwrap().position.y = Fx::HALF;
-    g.run(ATTACK, 1);
+    g.run(UP | ATTACK, 1);
     let f = g.until_landing(0);
     let lag = g.mv("up_air").landing_lag;
     assert_eq!((f.action, f.landing_lag), (Action::Landing, lag));
@@ -235,15 +254,46 @@ fn landing_cuts_an_aerial_into_its_own_landing_lag() {
 }
 
 #[test]
-fn an_up_air_right_out_of_a_short_hop_finishes_before_landing() {
-    let mut g = Game::new();
-    g.run(JUMP, 1);
-    while g.fighter().grounded {
-        g.run(0, 1);
+fn aerials_right_out_of_a_short_hop() {
+    for (dir, name, finishes) in [
+        (UP, "up_air", true),
+        (0, "neutral_air", true),
+        (RIGHT, "forward_air", false), // the heavy one lands in its lag
+    ] {
+        let mut g = Game::new();
+        g.run(JUMP, 1);
+        while g.fighter().grounded {
+            g.run(0, 1);
+        }
+        g.run(dir | ATTACK, 1);
+        assert_eq!(g.name().as_deref(), Some(name));
+        let lag = if finishes {
+            g.rules.character.landing_lag_frames
+        } else {
+            g.mv(name).landing_lag
+        };
+        assert_eq!(g.until_landing(0).landing_lag, lag, "{name}");
     }
-    g.run(UP | ATTACK, 1);
-    let f = g.until_landing(0);
-    assert_eq!(f.landing_lag, g.rules.character.landing_lag_frames);
+}
+
+#[test]
+fn down_and_attack_together_sweep_on_a_thin_platform() {
+    let on_plank = || {
+        let mut g = Game::new();
+        g.rules.stage = Rules::default().stage;
+        let plank = g.rules.stage.platforms[1].rect;
+        let f = g.world.get_mut::<Fighter>(g.id).unwrap();
+        f.position = Vec2Fx::new(plank.center.x, plank.max().y + Fx::from_ratio(1, 10));
+        f.grounded = false;
+        g.run(0, 60);
+        assert!(g.fighter().grounded && g.fighter().ground == 1);
+        g
+    };
+    let mut g = on_plank();
+    assert!(g.run(DOWN | ATTACK, 1).grounded);
+    assert_eq!(g.name().as_deref(), Some("down_attack"));
+    // Down alone still drops through.
+    assert!(!on_plank().run(DOWN, 1).grounded);
 }
 
 #[test]

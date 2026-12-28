@@ -1,201 +1,46 @@
 {
  "name": "walk",
- "fps": 30,
+ "fps": 60,
  "duration": 1.0,
  "loop": true,
+ "smooth": true,
+ "lag": {"spine": 0.03, "head": 0.05, "forearm": 0.05, "hand": 0.08},
+ "ground": "feet",
+ "comment": "Relaxed, rolling walk: the hips drop onto each step and swing over it, the shoulders counter-twist, the arms trail. Half a cycle is authored and mirrored. Travel 1.1 m per 1 s cycle, measured from the planted foot.",
+ "events": [{"t": 0.0, "name": "footstep_l"}, {"t": 0.5, "name": "footstep_r"}],
  "keys": [
-  {
-   "t": 0.0,
-   "comment": "contact: left foot forward",
-   "rot": {
-    "thigh_l": [
-     -25,
-     0,
-     0
-    ],
-    "shin_l": [
-     5,
-     0,
-     0
-    ],
-    "foot_l": [
-     -10,
-     0,
-     0
-    ],
-    "thigh_r": [
-     20,
-     0,
-     0
-    ],
-    "shin_r": [
-     15,
-     0,
-     0
-    ],
-    "foot_r": [
-     12,
-     0,
-     0
-    ],
-    "upperarm_l": [
-     22,
-     0,
-     4
-    ],
-    "upperarm_r": [
-     -22,
-     0,
-     -4
-    ],
-    "forearm_l": [
-     -10,
-     0,
-     0
-    ],
-    "forearm_r": [
-     -25,
-     0,
-     0
-    ],
-    "hips": [
-     0,
-     -6,
-     0
-    ],
-    "spine": [
-     4,
-     8,
-     0
-    ],
-    "head": [
-     0,
-     -2,
-     0
-    ]
-   },
-   "move": {
-    "hips": [
-     0,
-     -0.015,
-     0
-    ],
-    "root": [
-     0,
-     0,
-     0
-    ]
-   },
-   "ease": "out"
-  },
-  {
-   "t": 0.25,
-   "comment": "passing: right leg swings through",
-   "rot": {
-    "thigh_l": [
-     2,
-     0,
-     0
-    ],
-    "shin_l": [
-     3,
-     0,
-     0
-    ],
-    "foot_l": [
-     0,
-     0,
-     0
-    ],
-    "thigh_r": [
-     -18,
-     0,
-     0
-    ],
-    "shin_r": [
-     45,
-     0,
-     0
-    ],
-    "foot_r": [
-     -8,
-     0,
-     0
-    ],
-    "upperarm_l": [
-     0,
-     0,
-     4
-    ],
-    "upperarm_r": [
-     0,
-     0,
-     -4
-    ],
-    "forearm_l": [
-     -15,
-     0,
-     0
-    ],
-    "forearm_r": [
-     -15,
-     0,
-     0
-    ],
-    "hips": [
-     0,
-     0,
-     0
-    ],
-    "spine": [
-     4,
-     0,
-     0
-    ],
-    "head": [
-     0,
-     0,
-     0
-    ]
-   },
-   "move": {
-    "hips": [
-     0,
-     0.012,
-     0
-    ]
-   },
-   "ease": "in"
-  },
-  {
-   "t": 0.5,
-   "mirror": 0,
-   "ease": "out"
-  },
-  {
-   "t": 0.75,
-   "mirror": 1,
-   "ease": "in"
-  },
-  {
-   "t": 1.0,
-   "move": {
-    "root": [
-     0,
-     0,
-     0.62
-    ]
-   }
-  }
- ],
- "events": [
-  {
-   "t": 0.0,
-   "name": "footstep_l"
-  },
-  {
-   "t": 0.5,
-   "name": "footstep_r"
-  }
+  {"t": 0.0, "comment": "contact: left heel lands ahead",
+   "rot": {"thigh_l": [-33, 0, 0], "shin_l": [5, 0, 0], "foot_l": [-18, 0, 0],
+           "thigh_r": [27, 0, 0], "shin_r": [20, 0, 0], "foot_r": [22, 0, 0],
+           "upperarm_l": [28, 0, 7], "forearm_l": [-14, 0, 0], "upperarm_r": [-28, 0, -5],
+           "forearm_r": [-34, 0, 0], "hips": [2, -9, 0], "spine": [5, 15, -2],
+           "head": [-3, -6, 1]},
+   "move": {"hips": [0, -0.012, 0], "root": [0, 0, 0]}},
+  {"t": 0.13333, "comment": "down: weight sinks onto the left leg",
+   "rot": {"thigh_l": [-23, 0, 0], "shin_l": [24, 0, 0], "foot_l": [-3, 0, 0],
+           "thigh_r": [17, 0, 0], "shin_r": [50, 0, 0], "foot_r": [20, 0, 0],
+           "upperarm_l": [23, 0, 8], "forearm_l": [-16, 0, 0], "upperarm_r": [-23, 0, -5],
+           "forearm_r": [-36, 0, 0], "hips": [4, -6, 4], "spine": [8, 10, -6],
+           "head": [-5, -4, 2]},
+   "move": {"hips": [0, -0.03, 0]}},
+  {"t": 0.26667, "comment": "passing: right knee swings through",
+   "rot": {"thigh_l": [1, 0, 0], "shin_l": [6, 0, 0], "foot_l": [-7, 0, 0],
+           "thigh_r": [-24, 0, 0], "shin_r": [68, 0, 0], "foot_r": [-14, 0, 0],
+           "upperarm_l": [3, 0, 7], "forearm_l": [-22, 0, 0], "upperarm_r": [-3, 0, -7],
+           "forearm_r": [-22, 0, 0], "hips": [2, 0, 3], "spine": [5, 0, -4],
+           "head": [-3, 0, 1]},
+   "move": {"hips": [0, 0, 0]}},
+  {"t": 0.38333, "comment": "up: rising over the left toes",
+   "rot": {"thigh_l": [17, 0, 0], "shin_l": [5, 0, 0], "foot_l": [9, 0, 0],
+           "thigh_r": [-44, 0, 0], "shin_r": [42, 0, 0], "foot_r": [-16, 0, 0],
+           "upperarm_l": [-16, 0, 5], "forearm_l": [-31, 0, 0], "upperarm_r": [16, 0, -7],
+           "forearm_r": [-16, 0, 0], "hips": [1, 5, 1], "spine": [3, -9, -1],
+           "head": [-2, 3, 0]},
+   "move": {"hips": [0, 0.014, 0]}},
+  {"t": 0.5, "mirror": 0},
+  {"t": 0.63333, "mirror": 1},
+  {"t": 0.76667, "mirror": 2},
+  {"t": 0.88333, "mirror": 3},
+  {"t": 1.0, "move": {"root": [0, 0, 1.1]}}
  ]
 }

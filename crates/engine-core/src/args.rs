@@ -44,6 +44,12 @@ pub struct CliArgs {
 
     #[arg(
         long,
+        help = "With --fighter: draw hurtboxes (blue) and active hitboxes (red)"
+    )]
+    pub debug_hitboxes: bool,
+
+    #[arg(
+        long,
         help = "Auto-exit after N seconds of successful operation (for benchmarking)"
     )]
     pub auto_exit_after_seconds: Option<u64>,

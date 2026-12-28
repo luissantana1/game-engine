@@ -2,7 +2,7 @@
 //! the bottom point, walls with the side points, ceilings with the top
 //! point, edges, dropping through platforms, and the blast zone.
 
-use rollback_net::input::{INPUT_DOWN, INPUT_JUMP};
+use rollback_net::input::{INPUT_ATTACK, INPUT_DOWN, INPUT_JUMP, INPUT_SHIELD};
 
 use crate::action::Action;
 use crate::attack;
@@ -17,7 +17,10 @@ use crate::state::Fighter;
 fn become_airborne(f: &mut Fighter, c: &CharacterDef) {
     f.grounded = false;
     f.fast_falling = false;
-    movement::enter_fall(f, c);
+    // Sliding off an edge while hit doesn't end the hitstun.
+    if f.action != Action::Hitstun {
+        movement::enter_fall(f, c);
+    }
     f.jumps_left = f.jumps_left.min(c.max_jumps.saturating_sub(1));
     f.ecb_lock = c.airborne_lock_frames;
 }
@@ -31,28 +34,37 @@ fn land(f: &mut Fighter, index: usize, platform: &Platform, c: &CharacterDef) {
     f.ecb = c.ecb_ground;
     f.ecb_lock = 0;
     f.skip_platform = 0;
+    f.ledge_used = false;
     f.fast_falling = false;
+    if f.action == Action::Hitstun {
+        return; // slides on until the hitstun ends
+    }
     f.landing_lag = match (f.action, attack::current(f, c)) {
         (Action::Aerial { .. }, Some(m)) => m.landing_lag,
+        (Action::AirDodge | Action::Helpless, _) => c.dodge.landing_lag,
         _ => c.landing_lag_frames,
     };
+    if f.action == Action::AirDodge && f.invulnerable <= c.dodge.air.safe_frames {
+        f.invulnerable = 0; // landing ends the dodge's protection
+    }
+    f.queued_presses = 0;
     movement::set_action(f, Action::Landing);
 }
 
-/// Down pressed (without jump) while standing on a pass-through platform:
+/// Down pressed (without jump, attack or shield) while standing on a pass-through platform:
 /// fall through it, as in Melee. Airborne with a small downward speed,
 /// horizontal speed clamped to air speed, and that platform ignored by
 /// landing until the fighter is below it. Runs before movement; returns
 /// whether it dropped (so the same down press isn't also a fast fall).
 pub fn drop_through(f: &mut Fighter, pressed: u32, c: &CharacterDef, s: &StageDef) -> bool {
     let down = pressed & INPUT_DOWN as u32 != 0;
-    let jump = pressed & INPUT_JUMP as u32 != 0;
+    let other = pressed & (INPUT_JUMP | INPUT_ATTACK | INPUT_SHIELD) as u32 != 0;
     let on_pass_through = f.grounded
         && f.action.actionable_on_ground()
         && s.platforms
             .get(f.ground as usize)
             .is_some_and(|p| p.kind == PlatformKind::PassThrough);
-    if down && !jump && on_pass_through {
+    if down && !other && on_pass_through {
         become_airborne(f, c);
         f.skip_platform = f.ground + 1;
         // The drop's down press can't also be a fast fall.
@@ -81,6 +93,11 @@ pub fn collide(
             Some(p) if p.spans(f.position.x) => {
                 f.position.y = p.top();
                 f.velocity.y = Fx::ZERO;
+            }
+            Some(p) if f.action.stays_on() => {
+                f.position.x = f.position.x.max(p.rect.min().x).min(p.rect.max().x);
+                f.position.y = p.top();
+                f.velocity = Vec2Fx::ZERO;
             }
             Some(p) if f.action.teeters() => {
                 f.position.x = f.position.x.max(p.rect.min().x).min(p.rect.max().x);
@@ -176,9 +193,17 @@ pub fn respawn(f: &mut Fighter, c: &CharacterDef, s: &StageDef) {
     let spawn = s.spawns[f.player as usize % s.spawns.len()];
     f.position = spawn;
     f.velocity = Vec2Fx::ZERO;
+    f.damage = Fx::ZERO;
+    f.shield = c.shield.max;
+    f.shield_stun = 0;
+    f.partner = 0;
+    f.hitlag = 0;
+    f.hitstun = 0;
     f.jumps_left = c.max_jumps;
     f.ecb_lock = 0;
     f.skip_platform = 0;
+    f.ledge_used = false;
+    f.ledge_cooldown = 0;
     f.fast_falling = false;
     match s
         .platforms
@@ -204,12 +229,9 @@ pub fn respawn(f: &mut Fighter, c: &CharacterDef, s: &StageDef) {
     };
 }
 
-/// Outside the blast zone (by the position, not the ECB): respawn. (Phase
-/// E turns this into losing a stock.)
-pub fn check_blast_zone(f: &mut Fighter, c: &CharacterDef, s: &StageDef) {
+/// Whether the fighter has left the arena (by its position, not the ECB).
+pub fn outside_blast_zone(f: &Fighter, s: &StageDef) -> bool {
     let (lo, hi) = (s.blast_zone.min(), s.blast_zone.max());
     let p = f.position;
-    if p.x < lo.x || p.x > hi.x || p.y < lo.y || p.y > hi.y {
-        respawn(f, c, s);
-    }
+    p.x < lo.x || p.x > hi.x || p.y < lo.y || p.y > hi.y
 }

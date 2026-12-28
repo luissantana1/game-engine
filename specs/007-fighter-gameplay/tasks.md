@@ -13,7 +13,7 @@
 - [x] T-602 [A] [007] `Fx` Q16.16 + `Vec2Fx`, arithmetic, `StableHash` (`fighter-sim/src/fx.rs`) → T-601
 - [x] T-603 [A] [007] `sin_deg`/`cos_deg` literal table + generator script; `Aabb::overlaps`/`mirrored` (`fighter-sim/src/math.rs`, `scripts/gen_trig_table.py`) → T-602
 - [x] T-604 [A] [007] `INPUT_JUMP`, `INPUT_ATTACK` (alias `INPUT_FIRE`), `pressed()`; keyboard mapping for 2 local players (`rollback-net/src/input.rs`, `engine-core/src/main.rs`) → —
-  - P1: WASD, Space = jump, J = attack. P2 (`--fighter`): arrows, Right Ctrl = jump, Right Shift = attack (outside fighter mode the arrows stay on the demo camera). Gamepads: one per player in connection order; south = jump, west = attack (SDL3, `engine-core/src/platform/`).
+  - P1: WASD, K = jump, J = attack. P2 (`--fighter`): arrows, Right Ctrl = jump, Right Shift = attack (outside fighter mode the arrows stay on the demo camera). Gamepads: one per player in connection order; south = jump, west = attack (SDL3, `engine-core/src/platform/`).
 
 ## Phase B: Movement and stage
 
@@ -34,6 +34,8 @@
 - [x] T-621 [C] [007] `Action` state machine, `MoveDef` startup/active/recovery (`fighter-sim/src/action.rs`, `attack.rs`) → T-611
   - Default moves: `jab` 3/3/10, `forward_attack` 10/4/18, `up_air` 5/4/15 (landing lag 8). Hitboxes join `MoveDef` in T-631.
 - [x] T-622 [C] [007] Attack start on press; move selection from stick + grounded; landing lag (`fighter-sim/src/attack.rs`, `movement.rs`, `stage.rs`) → T-621, T-613
+  - Added later: `down_attack` 6/4/14, `neutral_air` 4/10/12 (lag 6, both sides, weak after 3 frames), `forward_air` 8/4/18 (lag 12). Attack with down on the same frame doesn't drop through a thin platform.
+  - Then `up_attack` 5/5/16, `back_air` 7/4/17 (lag 10) and `down_air` 9/5/18 (lag 14), so every direction has a move.
   - Drawn with new `jab` and `up_air` clips and the existing `chop`, retimed to the frame data from their `hit` and `cancel_window` events (`engine-core/src/fighter_mode.rs`).
 - [ ] T-623 [C] [007] Per-frame ECB for actions (D11): bake each clip's ECB from the bounding box of a fixed bone set (Melee uses six), padded to a minimum size and with the bottom clamped at ≥ 0, at 60 fps into `MoveDef::ecb` (offline tool, `Fx` output) → T-621, T-616
 - [x] T-624 [C] [007] ECB fixes from the Melee reference: airborne bottom never below the position; lock freezes only the bottom point; leaving the ground (jump, walk/run off, drop) freezes the bottom for 10 frames; drop-through ignores that platform instead of a negative bottom (`fighter-sim/src/stage.rs`, `ecb.rs`) → T-616
@@ -45,16 +47,24 @@
 
 ## Phase D: Hits, knockback, DI
 
-- [ ] T-631 [D] [007] Hurtboxes and frame-ranged, facing-mirrored hitboxes (`fighter-sim/src/combat.rs`) → T-603, T-621
-- [ ] T-632 [D] [007] Two-pass hit resolution, `hit_mask`, invulnerability (`fighter-sim/src/combat.rs`) → T-631
-- [ ] T-633 [D] [007] Damage, knockback, angle, DI, hitstun, combo counter (`fighter-sim/src/combat.rs`) → T-632
-- [ ] T-634 [D] [007] `--debug-hitboxes` draw (`engine-core/src/`) → T-631, T-615
+- [x] T-631 [D] [007] Hurtboxes and frame-ranged, facing-mirrored hitboxes (`fighter-sim/src/combat.rs`) → T-603, T-621
+- [x] T-632 [D] [007] Two-pass hit resolution, `hit_mask`, invulnerability (`fighter-sim/src/combat.rs`) → T-631
+- [x] T-633 [D] [007] Damage, knockback, angle, DI, hitstun, combo counter (`fighter-sim/src/combat.rs`) → T-632
+  - Also hitlag, invulnerability after a respawn, and the `hurt` clip. Combos count hits on a target still in hitstun, so there is no combo timer.
+- [x] T-634 [D] [007] `--debug-hitboxes` draw (`engine-core/src/`) → T-631, T-615
+- [x] T-635 [D] [007] Shield, shield break, spot dodge, roll, air dodge (`fighter-sim/src/defense.rs`); bubble drawn with the shader's `MODE_BUBBLE` → T-634
+- [x] T-636 [D] [007] Grab, pummel, four throws, breaking free (`fighter-sim/src/grab.rs`); eleven clips → T-635
 
 ## Phase E: Ledges, blast zones, match flow
 
-- [ ] T-641 [E] [007] Ledge grab, invulnerability, ledge jump/climb, regrab cooldown (`fighter-sim/src/ledge.rs`) → T-614
-- [ ] T-642 [E] [007] Blast zones, stocks, respawn, `MatchPhase` + winner (`fighter-sim/src/match_flow.rs`) → T-633
-- [ ] T-643 [E] [007] HUD: damage % and stocks (`engine-core/src/`) → T-642
+- [x] T-641 [E] [007] Ledge grab, invulnerability, ledge jump/climb, regrab cooldown (`fighter-sim/src/ledge.rs`) → T-614
+  - Tuning is in `LedgeDef`. Clips `ledge_hang` and `ledge_climb`; their hands were solved for `hang_out` / `hang_down`, so changing those means solving again.
+- [x] T-645 [E] [007] Ledge attack (`MoveInput::Ledge`) and ledge roll → T-641, T-635
+  - Clips `ledge_attack` and `ledge_roll` share the climb's first 16 frames.
+- [x] T-642 [E] [007] Blast zones, stocks, respawn, `MatchPhase` + winner (`fighter-sim/src/match_flow.rs`) → T-633
+  - 3 stocks (`MatchRules`); after the end, attack or jump starts a rematch once 60 frames have passed. A 135-frame countdown (`MatchPhase::Countdown`) comes before each match; a direction held at "GO!" dashes. With one fighter there is no countdown and stocks aren't counted.
+- [x] T-643 [E] [007] HUD: damage % and stocks (`engine-core/src/hud.rs`) → T-642
+  - The renderer's ImGui overlay, off until now, is drawn again: it follows swapchain changes and has buffers per frame in flight. F3 shows the debug window.
 
 ## Phase F: Data-driven characters and stages
 
@@ -67,7 +77,8 @@
 
 - [ ] T-661 [G] [007] Move `SkeletalMeshComponent`/`AnimatorComponent` out of the rollback world into a presentation store (`engine-core/src/`) → —
 - [ ] T-662 [G] [007] Pose from `(action, action_frame)` via `AnimationMap`; facing rotation (`engine-core/src/`) → T-661, T-621
-- [ ] T-663 [G] [007] Side camera with dynamic zoom (`engine-core/src/systems.rs`) → T-615
+- [x] T-663 [G] [007] Side camera with dynamic zoom (`engine-core/src/fight_camera.rs`) → T-615
+  - Frames the fighters still in the match above the match display, stops 1 to 1.5 m short of the blast zone, and glides after a respawn.
 - [ ] T-664 [G] [007] Make `--fighter` the default mode; decide fate of the old demo (`engine-core/src/main.rs`) → T-662, T-663
 
 ## Phase H: Determinism verification

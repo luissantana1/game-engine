@@ -83,7 +83,7 @@ In scope:
 
 Out of scope (later specs):
 
-- Shields, grabs, throws, special moves, fast fall, items
+- Special moves, fast fall, items
 - Multiple stages or moving platforms
 - Audio (GDD §5.1 lists it for mods; no audio system exists)
 - Replays (per-frame inputs make them possible; not built here)
@@ -201,7 +201,15 @@ iterating fighters in ascending `player` order:
    the side points; fall when the bottom point leaves the platform edge.
 5. **Ledges**: a falling, airborne fighter within range of a free ledge
    grabs it (snap, zero velocity, `invulnerable = ledge_invuln_frames`).
-   On the ledge: jump press → jump; toward-stage press → climb.
+   On the ledge: jump press → jump; toward-stage or up press → climb;
+   attack press → `LedgeAttack`; shield press → `LedgeRoll`; away or down
+   press → drop. The three ways up are `GetUp`s in `LedgeDef`: they rise for
+   16 frames, then move in, and are grounded once they stop.
+   As built (T-641): caught while falling in `Jump` or `Fall` (not while
+   attacking, stunned or holding down), facing the stage or holding toward
+   it. The closer of two fighters gets it. Only new presses act, and ones
+   made during `catch_frames` wait for its end. The invulnerability comes
+   once until the fighter lands or is hit; after 300 frames it drops.
 6. **Hits**: for each attacker in an active hitbox frame, for each other
    fighter in player order: skip if already in `hit_mask`, invulnerable or
    defeated; if the mirrored hitbox overlaps the target's hurtbox, apply:
@@ -229,7 +237,8 @@ iterating fighters in ascending `player` order:
   and another attack (so also from a dash, run or skid, sliding by
   traction), and from a jump or fall. It wins over a jump pressed on the
   same frame.
-- Move choice: held up or down, then a side, then neutral. If the character
+- Move choice: held up or down, then a side (in the air, away from the
+  facing is back), then neutral. If the character
   has none of those for the ground (or the air), its first move for it.
 - Ground attacks take no movement input and turn to a held side at the
   start. Sliding off an edge cancels them into a fall.
@@ -238,6 +247,65 @@ iterating fighters in ascending `player` order:
 - `attack_id` is counted per fighter (`Fighter::attack_id`) instead of
   `MatchState::next_attack_id`: with `player` it is just as unique, and
   fighters stay independent. `hit_mask` comes with hits (T-632).
+
+### Shield and dodges as built (`defense.rs`)
+
+First out of scope, added on request. Melee's rules with our own numbers
+(`ShieldDef`, `DodgeDef`).
+
+- `INPUT_SHIELD` (bit 8) held in any free ground state raises the shield. It
+  drains while held, regrows otherwise and loses each blocked hit's damage;
+  the bubble's radius follows its strength. A hitbox touching the bubble is
+  blocked (hitlag for both, then shield stun and a push away from the
+  attacker); one that reaches only the body outside it hits.
+- At zero it breaks: `Dizzy` for 180 frames or until hit.
+- From a shield: jump at once, attack = `Grab`, down = `SpotDodge`, a newly
+  pressed side = `Roll`, letting go = `ShieldDrop` (8 frames).
+- `AirDodge`: a burst in one of 8 directions, no gravity for 28 frames, then
+  `Helpless` until landing or a ledge. Landing keeps the sideways speed (a
+  wavedash) and ends the protection.
+
+### Grabs and throws as built (`grab.rs`)
+
+First out of scope, added on request. Tuning is in `GrabDef` and `ThrowDef`.
+
+- `Grab` (attack with shield down, on the ground): 6 frames of startup, 3
+  active, 21 of recovery. Takes the closest fighter in reach, shielded or in
+  the air; not one that is invulnerable, frozen, on a ledge or already held.
+- `Hold` / `Grabbed`: the two store each other in `Fighter::partner`.
+  `grab::resolve` runs after hits, so a hit on the same frame wins, and a hit
+  on either one ends the hold. Both grabbing each other push off.
+- Attack = `Pummel` (2%), a newly pressed direction = `Throw`. The target
+  follows `ThrowDef::path` as `Thrown` and is launched on the release frame,
+  with hitlag and DI like any hit.
+- The held fighter breaks free after 90 frames + 1 per percent, 6 fewer for
+  each frame with a new press; both then stagger (`GrabRelease`).
+
+### Hits as built (T-631 to T-634)
+
+- Hits are resolved after every fighter has moved. A hitbox is out for
+  `HitboxDef::first..=last`, counted from the move's first active frame.
+- **Hitlag** (added): attacker and target freeze for
+  `3 + damage / 3` frames, counting only the hit's own damage.
+- Launch speed = `base + damage after the hit × scaling / weight`, capped by
+  `max_launch_speed`. Several fighters hitting one target on the same frame
+  all deal damage; the strongest launch wins.
+- A downward launch on a target standing on the floor bounces up with
+  `floor_bounce` (0.8) of its speed, as in Melee.
+- **DI** is read as the hitlag ends, not at the hit, so there is time to
+  react. Only the part of the stick across the launch counts, scaled by the
+  launch speed (`di_strength` 0.3, up to about 17 degrees), as in Melee. The
+  source doc added a fixed push in the stick's direction.
+- **Hitstun** = launch speed × `hitstun_factor`, counted after the hitlag:
+  gravity and `launch_drag` only. Landing in it slides on until it ends.
+  Launch speed is kept afterwards and wears off by `launch_drag`.
+- A launch off the ground spends the ground jump, not the air jump.
+- `combo` (on the attacker) counts hits on a target still in hitstun; there
+  is no `combo_timer`.
+- A fighter leaving the blast zone respawns with 0% and
+  `respawn_invulnerable_frames` (120), one stock down (T-642). Without
+  stocks left it is `Defeated`; the last one left wins, and none left is a
+  draw. Nobody has control after the end, until a press starts a rematch.
 
 ### Environmental collision box
 
@@ -304,7 +372,7 @@ stick crossed a threshold within a few frames.
 | Fast fall | Only while already falling (`vy < 0`), with the stick down after a **flick** made at most a few frames ago and still held (Melee counts frames since the stick entered the down zone; jumps, drops and fast falls use the flick up): `vy` jumps straight to `-fast fall speed` and stays there (a sound plays). So a flick held from just before the top of a jump fast-falls on the first falling frame. Ours: `fast_fall_flick_frames` (4), `Fighter::down_flick_frames`. It lasts through the fall and aerials; landing, an air jump or any other state ends it. Ours: the flick is `INPUT_DOWN_FLICK` (a stick reaching ~73% down within ~66 ms of leaving the centre; keys and the D-pad always count); a slow push sets only `INPUT_DOWN`. |
 | Drift | Accelerate by `base + stick X × multiplier` toward `stick X × max air speed`. Above that target the speed **decays by aerial friction** each frame (no snapping). No stick input also decays by aerial friction. |
 | End of a jump | When the jump animation ends and the fall state starts, horizontal speed is clamped to max air speed: a running jump keeps its momentum only through the jump animation. |
-| Landing | Normal landing has a fixed per-character landing lag before any action; traction keeps sliding the fighter meanwhile. |
+| Landing | Normal landing has a fixed per-character landing lag before any action; traction keeps sliding the fighter meanwhile. Ours: a jump, attack or direction pressed during the lag is remembered (`Fighter::queued_presses`) and acts on the first free frame; a direction held from the air walks. |
 
 **ECB**
 

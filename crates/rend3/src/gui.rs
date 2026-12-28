@@ -10,10 +10,44 @@ use vulkanalia::vk;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::window::Window;
 
+use crate::renderer::MAX_FRAMES_IN_FLIGHT;
+
 include!(concat!(env!("OUT_DIR"), "/imgui_vert.rs"));
 include!(concat!(env!("OUT_DIR"), "/imgui_frag.rs"));
 
+/// Pixel sizes of the large fonts: multiples of the bitmap font's 13, so
+/// they stay crisp.
+const LARGE_FONT_SIZES: [f32; 7] = [13.0, 26.0, 39.0, 52.0, 78.0, 104.0, 208.0];
+
+/// Vertices and indices of one frame in flight: the GPU may still be reading
+/// the previous frame's, so each has its own.
+#[derive(Clone, Copy, Default)]
+struct FrameBuffers {
+    vertex_buffer: vk::Buffer,
+    vertex_memory: vk::DeviceMemory,
+    vertex_capacity: usize,
+    index_buffer: vk::Buffer,
+    index_memory: vk::DeviceMemory,
+    index_capacity: usize,
+}
+
+/// What a frame is drawn into.
+pub struct Target<'a> {
+    pub image_views: &'a [vk::ImageView],
+    pub image_index: usize,
+    pub width: u32,
+    pub height: u32,
+    /// Changes whenever the swapchain is recreated (with the device idle),
+    /// which invalidates framebuffers of the old one.
+    pub swapchain_generation: u64,
+    /// The frame in flight, whose earlier GPU work is finished.
+    pub frame: usize,
+}
+
 pub struct ImGuiOverlay {
+    /// The renderer's device this was made on.
+    pub(crate) device_generation: u64,
+    large_fonts: Vec<(f32, imgui::FontId)>,
     ctx: imgui::Context,
     render_pass: vk::RenderPass,
     framebuffers: Vec<vk::Framebuffer>,
@@ -26,12 +60,9 @@ pub struct ImGuiOverlay {
     font_image_memory: vk::DeviceMemory,
     font_image_view: vk::ImageView,
     font_sampler: vk::Sampler,
-    vertex_buffer: vk::Buffer,
-    vertex_memory: vk::DeviceMemory,
-    vertex_capacity: usize,
-    index_buffer: vk::Buffer,
-    index_memory: vk::DeviceMemory,
-    index_capacity: usize,
+    /// The swapchain `framebuffers` were made for (see [`Target`]).
+    swapchain_generation: u64,
+    frames: [FrameBuffers; MAX_FRAMES_IN_FLIGHT],
     mouse_pos: (f32, f32),
     mouse_down: [bool; 5],
     mouse_wheel: f32,
@@ -48,9 +79,7 @@ impl ImGuiOverlay {
         color_format: vk::Format,
         _depth_format: vk::Format,
         pipeline_cache: vk::PipelineCache,
-        swapchain_image_views: &[vk::ImageView],
-        framebuffer_width: u32,
-        framebuffer_height: u32,
+        device_generation: u64,
     ) -> Self {
         let mut ctx = imgui::Context::create();
         ctx.set_ini_filename(None);
@@ -61,6 +90,22 @@ impl ImGuiOverlay {
                 | imgui::ConfigFlags::NAV_ENABLE_KEYBOARD;
         }
 
+        // The first font is the default one (debug window).
+        ctx.fonts()
+            .add_font(&[imgui::FontSource::DefaultFontData { config: None }]);
+        let large_fonts = LARGE_FONT_SIZES
+            .iter()
+            .map(|&size| {
+                let config = Some(imgui::FontConfig {
+                    size_pixels: size,
+                    oversample_h: 1,
+                    pixel_snap_h: true,
+                    ..Default::default()
+                });
+                let source = imgui::FontSource::DefaultFontData { config };
+                (size, ctx.fonts().add_font(&[source]))
+            })
+            .collect();
         let font_tex = ctx.fonts().build_rgba32_texture();
         let fw = font_tex.width;
         let fh = font_tex.height;
@@ -218,24 +263,12 @@ impl ImGuiOverlay {
 
         let pipeline = Self::create_pipeline(device, render_pass, pipeline_layout, pipeline_cache);
 
-        let framebuffers = swapchain_image_views
-            .iter()
-            .map(|iv| {
-                let attachments = &[*iv];
-                let info = vk::FramebufferCreateInfo::builder()
-                    .render_pass(render_pass)
-                    .attachments(attachments)
-                    .width(framebuffer_width)
-                    .height(framebuffer_height)
-                    .layers(1);
-                device.create_framebuffer(&info, None).unwrap()
-            })
-            .collect::<Vec<_>>();
-
         Self {
+            device_generation,
+            large_fonts,
             ctx,
             render_pass,
-            framebuffers,
+            framebuffers: Vec::new(),
             pipeline_layout,
             pipeline,
             descriptor_set_layout,
@@ -245,12 +278,9 @@ impl ImGuiOverlay {
             font_image_memory,
             font_image_view,
             font_sampler,
-            vertex_buffer: vk::Buffer::null(),
-            vertex_memory: vk::DeviceMemory::null(),
-            vertex_capacity: 0,
-            index_buffer: vk::Buffer::null(),
-            index_memory: vk::DeviceMemory::null(),
-            index_capacity: 0,
+            // None yet: made on the first frame.
+            swapchain_generation: u64::MAX,
+            frames: Default::default(),
             mouse_pos: (0.0, 0.0),
             mouse_down: [false; 5],
             mouse_wheel: 0.0,
@@ -294,6 +324,11 @@ impl ImGuiOverlay {
         self.ctx.frame()
     }
 
+    /// Fonts for text over the game, with their pixel sizes.
+    pub fn large_fonts(&self) -> Vec<(f32, imgui::FontId)> {
+        self.large_fonts.clone()
+    }
+
     pub fn end_frame(&mut self) {
         self.ctx.render();
     }
@@ -304,10 +339,36 @@ impl ImGuiOverlay {
         instance: &Instance,
         physical_device: vk::PhysicalDevice,
         command_buffer: vk::CommandBuffer,
-        image_index: usize,
-        width: u32,
-        height: u32,
+        target: &Target<'_>,
     ) {
+        let &Target {
+            image_index,
+            width,
+            height,
+            ..
+        } = target;
+        if self.swapchain_generation != target.swapchain_generation {
+            for fb in self.framebuffers.drain(..) {
+                device.destroy_framebuffer(fb, None);
+            }
+            self.framebuffers = target
+                .image_views
+                .iter()
+                .map(|iv| {
+                    let attachments = &[*iv];
+                    let info = vk::FramebufferCreateInfo::builder()
+                        .render_pass(self.render_pass)
+                        .attachments(attachments)
+                        .width(width)
+                        .height(height)
+                        .layers(1);
+                    device.create_framebuffer(&info, None).unwrap()
+                })
+                .collect();
+            self.swapchain_generation = target.swapchain_generation;
+        }
+        let buffers = &mut self.frames[target.frame];
+
         let render_area = vk::Rect2D::builder()
             .offset(vk::Offset2D { x: 0, y: 0 })
             .extent(vk::Extent2D { width, height });
@@ -325,11 +386,11 @@ impl ImGuiOverlay {
             return;
         }
 
-        if (draw_data.total_vtx_count as usize) > self.vertex_capacity {
+        if (draw_data.total_vtx_count as usize) > buffers.vertex_capacity {
             let new_cap = ((draw_data.total_vtx_count * 2).max(1024)) as usize;
-            if self.vertex_buffer != vk::Buffer::null() {
-                device.destroy_buffer(self.vertex_buffer, None);
-                device.free_memory(self.vertex_memory, None);
+            if buffers.vertex_buffer != vk::Buffer::null() {
+                device.destroy_buffer(buffers.vertex_buffer, None);
+                device.free_memory(buffers.vertex_memory, None);
             }
             let size = (new_cap as u64) * size_of::<imgui::DrawVert>() as u64;
             let (buf, mem) = Self::create_buffer(
@@ -340,16 +401,16 @@ impl ImGuiOverlay {
                 vk::BufferUsageFlags::VERTEX_BUFFER,
                 vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             );
-            self.vertex_buffer = buf;
-            self.vertex_memory = mem;
-            self.vertex_capacity = new_cap;
+            buffers.vertex_buffer = buf;
+            buffers.vertex_memory = mem;
+            buffers.vertex_capacity = new_cap;
         }
 
-        if (draw_data.total_idx_count as usize) > self.index_capacity {
+        if (draw_data.total_idx_count as usize) > buffers.index_capacity {
             let new_cap = ((draw_data.total_idx_count * 2).max(1024)) as usize;
-            if self.index_buffer != vk::Buffer::null() {
-                device.destroy_buffer(self.index_buffer, None);
-                device.free_memory(self.index_memory, None);
+            if buffers.index_buffer != vk::Buffer::null() {
+                device.destroy_buffer(buffers.index_buffer, None);
+                device.free_memory(buffers.index_memory, None);
             }
             let size = (new_cap as u64) * size_of::<u16>() as u64;
             let (buf, mem) = Self::create_buffer(
@@ -360,9 +421,9 @@ impl ImGuiOverlay {
                 vk::BufferUsageFlags::INDEX_BUFFER,
                 vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             );
-            self.index_buffer = buf;
-            self.index_memory = mem;
-            self.index_capacity = new_cap;
+            buffers.index_buffer = buf;
+            buffers.index_memory = mem;
+            buffers.index_capacity = new_cap;
         }
 
         let vert_size = (draw_data.total_vtx_count as u64) * size_of::<imgui::DrawVert>() as u64;
@@ -370,7 +431,7 @@ impl ImGuiOverlay {
 
         let vert_ptr = device
             .map_memory(
-                self.vertex_memory,
+                buffers.vertex_memory,
                 0,
                 vert_size,
                 vk::MemoryMapFlags::empty(),
@@ -378,7 +439,12 @@ impl ImGuiOverlay {
             .unwrap()
             .cast::<imgui::DrawVert>();
         let idx_ptr = device
-            .map_memory(self.index_memory, 0, idx_size, vk::MemoryMapFlags::empty())
+            .map_memory(
+                buffers.index_memory,
+                0,
+                idx_size,
+                vk::MemoryMapFlags::empty(),
+            )
             .unwrap()
             .cast::<u16>();
 
@@ -394,8 +460,8 @@ impl ImGuiOverlay {
             i_off += idxs.len();
         }
 
-        device.unmap_memory(self.vertex_memory);
-        device.unmap_memory(self.index_memory);
+        device.unmap_memory(buffers.vertex_memory);
+        device.unmap_memory(buffers.index_memory);
 
         device.cmd_bind_pipeline(
             command_buffer,
@@ -462,10 +528,15 @@ impl ImGuiOverlay {
                         pc_bytes,
                     );
 
-                    device.cmd_bind_vertex_buffers(command_buffer, 0, &[self.vertex_buffer], &[0]);
+                    device.cmd_bind_vertex_buffers(
+                        command_buffer,
+                        0,
+                        &[buffers.vertex_buffer],
+                        &[0],
+                    );
                     device.cmd_bind_index_buffer(
                         command_buffer,
-                        self.index_buffer,
+                        buffers.index_buffer,
                         0,
                         vk::IndexType::UINT16,
                     );
@@ -526,17 +597,12 @@ impl ImGuiOverlay {
         if self.font_image_memory != vk::DeviceMemory::null() {
             device.free_memory(self.font_image_memory, None);
         }
-        if self.vertex_buffer != vk::Buffer::null() {
-            device.destroy_buffer(self.vertex_buffer, None);
-        }
-        if self.vertex_memory != vk::DeviceMemory::null() {
-            device.free_memory(self.vertex_memory, None);
-        }
-        if self.index_buffer != vk::Buffer::null() {
-            device.destroy_buffer(self.index_buffer, None);
-        }
-        if self.index_memory != vk::DeviceMemory::null() {
-            device.free_memory(self.index_memory, None);
+        for b in std::mem::take(&mut self.frames) {
+            // Null handles are ignored.
+            device.destroy_buffer(b.vertex_buffer, None);
+            device.free_memory(b.vertex_memory, None);
+            device.destroy_buffer(b.index_buffer, None);
+            device.free_memory(b.index_memory, None);
         }
     }
 

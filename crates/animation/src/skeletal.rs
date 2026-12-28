@@ -11,7 +11,7 @@
 
 use cgmath::{Matrix4, SquareMatrix};
 
-use super::animation::Animation;
+use super::animation::{Animation, RestPose};
 use super::error::AnimationError;
 
 /// Maximum number of bones per skeletal mesh. Capped at 256 to
@@ -120,6 +120,35 @@ impl SkeletalMesh {
         animations: &[&Animation],
         times: &[f32],
     ) -> Result<Vec<Matrix4<f32>>, AnimationError> {
+        self.evaluate_blended(animations, times, None)
+    }
+
+    /// Each bone's pose relative to its parent: a snapshot to blend from
+    /// later (see [`SkeletalMesh::evaluate_blended`]).
+    pub fn local_poses(&self, animations: &[&Animation], times: &[f32]) -> Vec<RestPose> {
+        let n = self.bone_count as usize;
+        (0..n.min(animations.len()).min(times.len()))
+            .map(|i| {
+                let bind = self.bone_bind_locals[i];
+                if animations[i].is_empty() {
+                    RestPose::from_matrix(&bind)
+                } else {
+                    let rest = self.bone_rest_locals.get(i).unwrap_or(&bind);
+                    animations[i].sample_pose(times[i], &RestPose::from_matrix(rest))
+                }
+            })
+            .collect()
+    }
+
+    /// Like [`SkeletalMesh::evaluate_bone_transforms`], part of the way
+    /// from a snapshot: `blend_from` is the snapshot and how far to go
+    /// from it to the animations (0..1).
+    pub fn evaluate_blended(
+        &self,
+        animations: &[&Animation],
+        times: &[f32],
+        blend_from: Option<(&[RestPose], f32)>,
+    ) -> Result<Vec<Matrix4<f32>>, AnimationError> {
         if animations.len() > MAX_BONES as usize {
             return Err(AnimationError::TooManyBones(animations.len() as u32));
         }
@@ -155,6 +184,11 @@ impl SkeletalMesh {
             } else {
                 let rest = self.bone_rest_locals.get(i).unwrap_or(&bind_local);
                 anim.evaluate_with_rest(*t, &crate::RestPose::from_matrix(rest))
+            };
+
+            let local = match blend_from.and_then(|(from, k)| Some((from.get(i)?, k))) {
+                Some((from, k)) => from.blend(&RestPose::from_matrix(&local), k).to_matrix(),
+                None => local,
             };
 
             // Hierarchical world transform: compose parent * local.

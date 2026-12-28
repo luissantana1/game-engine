@@ -45,6 +45,27 @@ pub struct SkeletalMeshComponent {
     pub auto_cycle: bool,
     /// First bone of this skeleton in the renderer's shared bone buffer.
     pub bone_offset: u32,
+    /// The blend out of the previous clip, if one is running.
+    pub blend: Option<ClipBlend>,
+}
+
+/// A short blend from the pose a skeleton was in when its clip changed.
+#[cfg(feature = "animation")]
+#[derive(Debug, Clone)]
+pub struct ClipBlend {
+    /// Each bone's pose at the moment of the switch.
+    pub from: Vec<animation::RestPose>,
+    pub elapsed: f32,
+    pub duration: f32,
+}
+
+#[cfg(feature = "animation")]
+impl ClipBlend {
+    /// How much of the new clip shows, 0..1, starting and ending gently.
+    pub fn weight(&self) -> f32 {
+        let u = (self.elapsed / self.duration).clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    }
 }
 
 /// One animation clip, split per bone.
@@ -96,10 +117,72 @@ impl SkeletalMeshComponent {
             Some(i) => {
                 self.current_clip = i;
                 self.time = 0.0;
+                self.blend = None;
                 true
             }
             None => false,
         }
+    }
+
+    /// Like [`SkeletalMeshComponent::play`], but eases out of the pose on
+    /// screen over `seconds` instead of cutting. 0 cuts.
+    pub fn play_blended(&mut self, name: &str, seconds: f32) -> bool {
+        let from = (seconds > 0.0).then(|| self.local_poses());
+        let found = self.play(name);
+        if found {
+            self.blend = from.map(|from| ClipBlend {
+                from,
+                elapsed: 0.0,
+                duration: seconds,
+            });
+        }
+        found
+    }
+
+    /// Move a running blend on by `dt` seconds.
+    pub fn advance_blend(&mut self, dt: f32) {
+        if let Some(b) = &mut self.blend {
+            b.elapsed += dt;
+            if b.elapsed >= b.duration {
+                self.blend = None;
+            }
+        }
+    }
+
+    /// Every bone samples the clip at the same time; bones the clip does
+    /// not animate keep their rest pose.
+    fn tracks(&self) -> (Vec<&animation::Animation>, Vec<f32>) {
+        static REST: std::sync::LazyLock<animation::Animation> =
+            std::sync::LazyLock::new(animation::Animation::default);
+        let n = self.skeletal.bone_count as usize;
+        let clip = self.current();
+        let t = clip.map_or(0.0, |c| c.sample_time(self.time));
+        let track = |i| {
+            clip.and_then(|c| c.bones.get(i).and_then(Option::as_ref))
+                .unwrap_or(&*REST)
+        };
+        ((0..n).map(track).collect(), vec![t; n])
+    }
+
+    /// The pose on screen now, blend included.
+    fn local_poses(&self) -> Vec<animation::RestPose> {
+        let (anims, times) = self.tracks();
+        let mut poses = self.skeletal.local_poses(&anims, &times);
+        if let Some(b) = &self.blend {
+            for (p, from) in poses.iter_mut().zip(&b.from) {
+                *p = from.blend(p, b.weight());
+            }
+        }
+        poses
+    }
+
+    /// Bone matrices for the renderer.
+    pub fn bone_matrices(&self) -> Vec<cgmath::Matrix4<f32>> {
+        let (anims, times) = self.tracks();
+        let blend = self.blend.as_ref().map(|b| (&b.from[..], b.weight()));
+        self.skeletal
+            .evaluate_blended(&anims, &times, blend)
+            .unwrap_or_default()
     }
 }
 
@@ -113,6 +196,7 @@ impl Default for SkeletalMeshComponent {
             time: 0.0,
             auto_cycle: false,
             bone_offset: 0,
+            blend: None,
         }
     }
 }

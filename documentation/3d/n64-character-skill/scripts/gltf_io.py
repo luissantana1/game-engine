@@ -106,6 +106,39 @@ def copy_document(gltf, binc):
     return w
 
 
+def compact(w):
+    """Drop accessors and buffer views nothing refers to (left behind by replaced clips)."""
+    g = w.gltf
+    refs = []  # (container, key) of every accessor index in use
+    for m in g.get("meshes", []):
+        for p in m["primitives"]:
+            refs += [(p["attributes"], k) for k in p["attributes"]]
+            refs += [(p, "indices")] if "indices" in p else []
+            refs += [(t, k) for t in p.get("targets", []) for k in t]
+    refs += [(s, "inverseBindMatrices") for s in g.get("skins", []) if "inverseBindMatrices" in s]
+    refs += [(s, k) for an in g.get("animations", []) for s in an["samplers"] for k in ("input", "output")]
+    keep = sorted({c[k] for c, k in refs})
+    acc_at = {old: new for new, old in enumerate(keep)}
+    g["accessors"] = [g["accessors"][i] for i in keep]
+    for c, k in refs:
+        c[k] = acc_at[c[k]]
+    users = g["accessors"] + [i for i in g.get("images", []) if "bufferView" in i]
+    views, data, view_at = [], bytearray(), {}
+    for u in users:
+        old = u["bufferView"]
+        if old not in view_at:
+            bv = dict(g["bufferViews"][old])
+            start = bv.get("byteOffset", 0)
+            while len(data) % 4:
+                data.append(0)
+            bv["byteOffset"] = len(data)
+            data += w.bin[start:start + bv["byteLength"]]
+            view_at[old] = len(views)
+            views.append(bv)
+        u["bufferView"] = view_at[old]
+    g["bufferViews"], w.bin = views, data
+
+
 def node_matrix(node):
     if "matrix" in node:
         return np.array(node["matrix"], dtype=np.float64).reshape(4, 4).T
