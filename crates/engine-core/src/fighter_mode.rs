@@ -14,6 +14,7 @@ use std::f32::consts::PI;
 use ecs_core::EntityId;
 use ecs_core::world::World;
 use fighter_sim::combat;
+use fighter_sim::defaults::of;
 use fighter_sim::defense;
 use fighter_sim::grab;
 use fighter_sim::{
@@ -30,6 +31,7 @@ use rollback_net::{DesyncDetection, FrameInputs, GameSession, PlayerInput, Sessi
 use crate::characters::{LoadedCharacter, SpawnedCharacter, spawn_character};
 use crate::components::{MeshRef, RenderQueue, SkeletalMeshComponent, Transform};
 use crate::fight_camera::{FightCamera, Limits};
+use crate::fighter_data::FighterData;
 use crate::hud::{Hud, PLAYER_COLORS, PlayerHud, countdown_text};
 use crate::systems::{bone_matrices_system, world_to_renderables_system};
 
@@ -520,6 +522,24 @@ fn blend_seconds(from: &str, to: &str) -> f32 {
     }
 }
 
+/// How long the action lasts, for clips made to last just as long: they are
+/// stretched to it, so a character file can change these times.
+fn timed_frames(f: &Fighter, c: &CharacterDef) -> Option<u16> {
+    let (d, g, l) = (&c.dodge, &c.grab, &c.ledge);
+    match f.action {
+        Action::SpotDodge => Some(d.spot.frames),
+        Action::Roll => Some(d.roll.frames),
+        Action::AirDodge => Some(d.air.frames),
+        Action::Grab => Some(g.total()),
+        Action::Pummel => Some(g.pummel_frames),
+        Action::Throw { dir } => Some(g.throw(dir).frames),
+        Action::GrabRelease => Some(g.release_frames),
+        Action::LedgeClimb => Some(l.climb.frames),
+        Action::LedgeRoll => Some(l.roll.frames),
+        _ => None,
+    }
+}
+
 /// Seconds into a one-shot clip for an action that started
 /// `action_frame` simulation frames ago.
 fn action_time(f: &Fighter) -> f32 {
@@ -675,6 +695,8 @@ pub struct FighterMode {
     eye: [f32; 3],
     /// Sync-test failures seen (only with `--synctest`).
     pub desyncs: u32,
+    /// Files that couldn't be used, for the debug window.
+    problems: Vec<String>,
 }
 
 impl FighterMode {
@@ -684,10 +706,11 @@ impl FighterMode {
     pub fn new(
         renderer: &mut Renderer,
         characters: &[LoadedCharacter],
+        data: FighterData,
         synctest: bool,
         debug: DebugDraw,
     ) -> Result<Self, String> {
-        let rules = Rules::default();
+        let FighterData { rules, problems } = data;
         let mut schedule = RollbackSchedule::new();
         fighter_sim::add_systems(&mut schedule, rules.clone());
         let mut session = SessionBuilder::new()
@@ -746,7 +769,11 @@ impl FighterMode {
                 c.auto_cycle = false;
             }
             let jump = JumpTimes::from_view(&view, character.root);
-            let attacks = AttackClip::for_moves(&view, character.root, &rules.character);
+            let attacks = AttackClip::for_moves(
+                &view,
+                character.root,
+                &rules.characters[player % rules.characters.len()],
+            );
             let ecb_outline = ecb_mesh.map(|m| Outline::spawn(&mut view, m));
             let hit_outlines = hurt_mesh.zip(hit_mesh).map(|(hurt, hit)| HitOutlines {
                 hurtbox: Outline::spawn(&mut view, hurt),
@@ -788,6 +815,7 @@ impl FighterMode {
             camera: FightCamera::default(),
             eye: START_EYE,
             desyncs: 0,
+            problems,
         };
         mode.present(0.0);
         Ok(mode)
@@ -831,6 +859,7 @@ impl FighterMode {
             let Some(f) = self.fighter(self.avatars[i].fighter) else {
                 continue;
             };
+            let def = of(&rules.characters, &f);
             let slammed = f.action == Action::Thrown && self.slams(f.partner);
             let avatar = &mut self.avatars[i];
             let s = &mut avatar.state;
@@ -844,7 +873,7 @@ impl FighterMode {
                     sounds.push("jump");
                     s.landing = None;
                 }
-                let getting_up = rules.character.ledge.get_up(last.action).is_some();
+                let getting_up = def.ledge.get_up(last.action).is_some();
                 if f.grounded && !last.grounded && !getting_up {
                     sounds.push("step");
                     s.landing = Some(0.0);
@@ -868,15 +897,7 @@ impl FighterMode {
             s.last = Some(f);
 
             let speed = f.velocity.x.to_f32().abs() * SIM_HZ; // m/s
-            let (clip, time) = pick_clip(
-                &f,
-                s,
-                avatar.jump,
-                &avatar.attacks,
-                speed,
-                dt,
-                &rules.character,
-            );
+            let (clip, time) = pick_clip(&f, s, avatar.jump, &avatar.attacks, speed, dt, def);
             let clip = if slammed { "slammed" } else { clip };
             let view = &mut self.view;
             if let Some(c) = view.get_mut::<SkeletalMeshComponent>(avatar.character.root) {
@@ -888,7 +909,10 @@ impl FighterMode {
                 if let Some(seconds) = blend {
                     c.play_blended(clip, seconds);
                 }
-                c.time = time;
+                c.time = match (timed_frames(&f, def), c.current()) {
+                    (Some(n), Some(cur)) => time * cur.duration * SIM_HZ / n.max(1) as f32,
+                    _ => time,
+                };
                 c.advance_blend(dt);
             }
 
@@ -929,7 +953,7 @@ impl FighterMode {
             );
 
             if let Some(slot) = view.get_mut::<Transform>(avatar.bubble) {
-                let (position, radius) = match defense::bubble(&f, &rules.character) {
+                let (position, radius) = match defense::bubble(&f, def) {
                     Some((at, r)) => {
                         let [x, y] = at.to_f32();
                         ([x + shake, y, 0.0], r.to_f32())
@@ -954,11 +978,10 @@ impl FighterMode {
                 outline.place(view, diamond, eye);
             }
             if let Some(o) = &avatar.hit_outlines {
-                let c = &rules.character;
-                o.hurtbox.place_box(view, &combat::hurtbox(&f, c), eye);
-                let mut areas = combat::active_hitboxes(&f, c)
+                o.hurtbox.place_box(view, &combat::hurtbox(&f, def), eye);
+                let mut areas = combat::active_hitboxes(&f, def)
                     .map(|(area, _)| area)
-                    .chain(grab::reach(&f, c));
+                    .chain(grab::reach(&f, def));
                 for slot in &o.hitboxes {
                     match areas.next() {
                         Some(area) => slot.place_box(view, &area, eye),
@@ -1008,7 +1031,7 @@ impl FighterMode {
 
     /// The move in progress and its phase, e.g. ` jab Startup 2`.
     fn move_status(&self, f: &Fighter) -> String {
-        fighter_sim::attack::current(f, &self.rules.character)
+        fighter_sim::attack::current(f, of(&self.rules.characters, f))
             .and_then(|m| Some((m, m.phase(f.action_frame)?)))
             .map(|(m, phase)| format!(" {} {phase:?} {}", m.name, f.action_frame))
             .or_else(|| (f.hitstun > 0).then(|| format!(" hitstun {}", f.hitstun)))
@@ -1078,6 +1101,7 @@ impl FighterMode {
             self.session.current_frame(),
             self.desyncs
         )];
+        lines.extend(self.problems.iter().cloned());
         for a in &self.avatars {
             if let Some(f) = self.fighter(a.fighter) {
                 lines.push(format!(

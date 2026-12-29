@@ -64,7 +64,7 @@ impl Game {
     }
 
     fn mv(&self, name: &str) -> MoveDef {
-        let moves = &self.rules.character.moves;
+        let moves = &self.rules.characters[0].moves;
         moves.iter().find(|m| m.name == name).unwrap().clone()
     }
 
@@ -128,7 +128,7 @@ fn out_of_reach_or_behind_misses() {
 #[test]
 fn hitboxes_mirror_and_are_only_out_on_their_frames() {
     let g = Game::close();
-    let c = &g.rules.character;
+    let c = &g.rules.characters[0];
     for (i, m) in c.moves.iter().enumerate() {
         let at = |frame, facing| {
             let f = Fighter {

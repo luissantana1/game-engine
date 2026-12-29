@@ -35,7 +35,7 @@ fn put_in_air(world: &mut World, id: u64, rules: &Rules, x: Fx, y: Fx) {
         f.position = Vec2Fx::new(x, y);
         f.velocity = Vec2Fx::ZERO;
         f.grounded = false;
-        f.ecb = rules.character.ecb_air;
+        f.ecb = rules.characters[0].ecb_air;
     });
 }
 
@@ -52,7 +52,7 @@ fn frames_to_land(world: &mut World, id: u64, rules: &Rules) -> u32 {
 
 /// Hold jump (plus `extra`) through the jumpsquat: a full jump.
 fn jump(world: &mut World, id: u64, rules: &Rules, extra: u32) {
-    for _ in 0..=rules.character.jumpsquat_frames {
+    for _ in 0..=rules.characters[0].jumpsquat_frames {
         step(world, &[JUMP | extra], rules);
     }
     assert!(!get(world, id).grounded);
@@ -60,7 +60,7 @@ fn jump(world: &mut World, id: u64, rules: &Rules, extra: u32) {
 
 /// Through the landing lag after landing.
 fn settle(world: &mut World, id: u64, rules: &Rules) {
-    for _ in 0..rules.character.landing_lag_frames {
+    for _ in 0..rules.characters[0].landing_lag_frames {
         step(world, &[0], rules);
     }
     assert_eq!(get(world, id).action, Action::Idle);
@@ -73,13 +73,13 @@ fn default_shapes_are_valid_and_grounded_bottom_is_the_position() {
     assert_eq!(c.ecb_air.problem(), None);
     assert_eq!(c.ecb_ground.bottom, Fx::ZERO, "locked to the position");
     let (world, id, rules) = setup();
-    assert_eq!(get(&world, id).ecb, rules.character.ecb_ground);
+    assert_eq!(get(&world, id).ecb, rules.characters[0].ecb_ground);
 }
 
 #[test]
 fn leaving_the_ground_freezes_only_the_bottom_point_for_ten_frames() {
     let (mut world, id, rules) = setup();
-    let c = &rules.character;
+    let c = &rules.characters[0];
     let air_but_feet = Ecb {
         bottom: Fx::ZERO,
         ..c.ecb_air
@@ -118,7 +118,7 @@ fn a_lower_ecb_bottom_lands_sooner() {
     // towards the feet (never below them) lands earlier.
     let fall = |bottom: Fx| {
         let (mut world, id, mut rules) = setup();
-        rules.character.ecb_air.bottom = bottom;
+        rules.characters[0].ecb_air.bottom = bottom;
         put_in_air(&mut world, id, &rules, Fx::ZERO, Fx::from_int(2));
         frames_to_land(&mut world, id, &rules)
     };
@@ -132,8 +132,8 @@ fn a_lower_ecb_bottom_lands_sooner() {
 fn landing_is_swept_so_fast_falls_never_pass_through() {
     let (mut world, id, mut rules) = setup();
     // Faster than the 0.1 m thick pass-through platforms.
-    rules.character.max_fall_speed = r(1, 2);
-    rules.character.gravity = r(1, 2);
+    rules.characters[0].max_fall_speed = r(1, 2);
+    rules.characters[0].gravity = r(1, 2);
     put_in_air(&mut world, id, &rules, Fx::ZERO, Fx::from_int(4));
     frames_to_land(&mut world, id, &rules);
     let f = get(&world, id);
@@ -146,8 +146,8 @@ fn stands_on_the_edge_until_the_bottom_point_passes_it() {
     let (mut world, id, rules) = setup();
     // Running, one step short of the edge at x = 4 (integer maths: exact).
     set(&mut world, id, |f| {
-        f.position.x = Fx::from_int(4) - rules.character.run_speed;
-        f.velocity.x = rules.character.run_speed;
+        f.position.x = Fx::from_int(4) - rules.characters[0].run_speed;
+        f.velocity.x = rules.characters[0].run_speed;
         f.action = Action::Run;
         f.action_frame = 20;
     });
@@ -158,9 +158,9 @@ fn stands_on_the_edge_until_the_bottom_point_passes_it() {
     let f = get(&world, id);
     assert!(!f.grounded);
     assert_eq!(f.jumps_left, 1, "ground jump spent");
-    assert_eq!(f.ecb_lock, rules.character.airborne_lock_frames - 1);
+    assert_eq!(f.ecb_lock, rules.characters[0].airborne_lock_frames - 1);
     assert_eq!(f.ecb.bottom, Fx::ZERO, "bottom frozen at the feet");
-    assert_eq!(f.ecb.top, rules.character.ecb_air.top);
+    assert_eq!(f.ecb.top, rules.characters[0].ecb_air.top);
 }
 
 #[test]
@@ -176,7 +176,7 @@ fn walking_teeters_on_the_edge_instead() {
     assert!(f.grounded);
     assert_eq!(f.action, Action::Teeter);
     assert_eq!(f.position.x, Fx::from_int(4));
-    assert_eq!(f.ecb, rules.character.ecb_ground);
+    assert_eq!(f.ecb, rules.characters[0].ecb_ground);
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn jumps_up_through_pass_through_platforms_and_lands_on_them() {
 #[test]
 fn down_drops_through_ignoring_that_platform_until_below_it() {
     let (mut world, id, rules) = setup();
-    let c = &rules.character;
+    let c = &rules.characters[0];
     jump(&mut world, id, &rules, 0);
     frames_to_land(&mut world, id, &rules);
     settle(&mut world, id, &rules);
@@ -289,12 +289,12 @@ fn a_drop_keeps_horizontal_speed_within_air_speed() {
     frames_to_land(&mut world, id, &rules);
     settle(&mut world, id, &rules);
     step(&mut world, &[RIGHT], &rules); // dashing on the plank
-    assert_eq!(get(&world, id).velocity.x, rules.character.dash_speed);
+    assert_eq!(get(&world, id).velocity.x, rules.characters[0].dash_speed);
     step(&mut world, &[RIGHT | DOWN], &rules);
     let f = get(&world, id);
     assert!(!f.grounded);
     assert!(
-        f.velocity.x <= rules.character.air_speed,
+        f.velocity.x <= rules.characters[0].air_speed,
         "clamped to air speed"
     );
 }
@@ -339,4 +339,42 @@ fn ecb_is_rollback_state() {
     let after = world.checksum(&registry.world_checksum_fn());
     assert_ne!(before, after, "a different ECB is a different state");
     let _ = rules;
+}
+
+#[test]
+fn the_diamond_is_widest_at_its_side_points() {
+    let e = fighter_sim::default_character().ecb_air;
+    let (one, below) = (Fx::ONE, -Fx::ONE);
+    assert_eq!(e.half_width_between(below, one), e.half_width);
+    assert_eq!(e.half_width_between(below, e.bottom), Fx::ZERO);
+    assert_eq!(e.half_width_between(e.top, Fx::from_int(3)), Fx::ZERO);
+    let half_up = (e.bottom + e.side_y) / 2;
+    let w = e.half_width_between(below, half_up);
+    assert!((w - e.half_width / 2).abs() < Fx::from_ratio(1, 1000));
+}
+
+/// The corner of the stage is below the side points and above the bottom
+/// one: it must stop a fighter too, not let it drift in and then throw it
+/// out through the wall.
+#[test]
+fn a_corner_stops_a_fighter_below_floor_level() {
+    let rules = Rules::default();
+    let edge = rules.stage.platforms[0].rect.max().x;
+    for speed in [Fx::from_ratio(3, 100), Fx::from_ratio(18, 100)] {
+        let mut f = Fighter {
+            position: Vec2Fx::new(edge + Fx::from_ratio(3, 10), -Fx::from_ratio(29, 100)),
+            action: Action::Fall,
+            ecb: rules.characters[0].ecb_air,
+            ..Default::default()
+        };
+        for _ in 0..60 {
+            f.velocity.x = -speed;
+            let (from, ecb) = (f.position, f.ecb);
+            f.velocity.y = -Fx::from_ratio(1, 100);
+            f.position += f.velocity;
+            fighter_sim::stage::collide(&mut f, from, ecb, &rules.characters[0], &rules.stage);
+            assert!(f.position.x > edge, "{:?}", f.position);
+            assert!((f.position.x - from.x).abs() <= speed, "jumped");
+        }
+    }
 }

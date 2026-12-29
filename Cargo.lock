@@ -1541,8 +1541,12 @@ name = "fighter-sim"
 version = "0.1.0"
 dependencies = [
  "ecs-core",
+ "ggrs",
+ "matchbox_socket",
  "proptest",
  "rollback-net",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

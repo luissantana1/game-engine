@@ -6,9 +6,11 @@ use rollback_net::input::{
     INPUT_ATTACK, INPUT_DOWN, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_SHIELD, INPUT_UP,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::action::Action;
 use crate::attack;
-use crate::defaults::{CharacterDef, StageDef};
+use crate::defaults::{CharacterDef, StageDef, of};
 use crate::fx::{Fx, Vec2Fx};
 use crate::math::Facing;
 use crate::movement::{self, set_action};
@@ -16,7 +18,8 @@ use crate::state::Fighter;
 
 /// How a character uses ledges. Distances are measured from the ledge
 /// corner: "out" is away from the stage, "down" below its floor.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LedgeDef {
     /// Furthest out the position (feet) can be to catch the ledge.
     pub grab_out: Fx,
@@ -47,7 +50,8 @@ pub struct LedgeDef {
 
 /// Getting up from a ledge: up in the first `rise_frames`, then in until
 /// `move_frames`, then on the spot until `frames`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GetUp {
     pub frames: u16,
     pub rise_frames: u16,
@@ -130,8 +134,7 @@ fn reach(f: &Fighter, ledge: &Ledge, c: &CharacterDef) -> Option<(Fx, Fx)> {
 /// After everyone has moved: catch free ledges. One fighter per ledge; of
 /// two arriving on the same frame the closer one gets it (the first in
 /// player order on a tie).
-pub fn catch(fighters: &mut [Fighter], c: &CharacterDef, s: &StageDef) {
-    let l = &c.ledge;
+pub fn catch(fighters: &mut [Fighter], cast: &[CharacterDef], s: &StageDef) {
     for ledge in ledges(s) {
         let taken = |f: &Fighter| f.action == Action::LedgeHang && f.facing == ledge.inward;
         if fighters.iter().any(taken) {
@@ -140,11 +143,15 @@ pub fn catch(fighters: &mut [Fighter], c: &CharacterDef, s: &StageDef) {
         let closest = fighters
             .iter_mut()
             .filter_map(|f| {
+                let c = of(cast, f);
+                let l = &c.ledge;
                 let (out, down) = reach(f, &ledge, c)?;
                 Some(((out - l.hang_out).abs() + (down - l.hang_down).abs(), f))
             })
             .min_by_key(|(distance, _)| *distance);
         let Some((_, f)) = closest else { continue };
+        let c = of(cast, f);
+        let l = &c.ledge;
         f.position = ledge.at(l.hang_out, l.hang_down);
         f.velocity = Vec2Fx::ZERO;
         f.facing = ledge.inward;

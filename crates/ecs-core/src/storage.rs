@@ -8,6 +8,8 @@ use crate::{ArchetypeId, Component, ComponentTypeId, EntityId, type_to_component
 /// A column of components of a single type, erased behind a trait object so
 /// that an archetype can hold columns of different types.
 pub(crate) trait Column: Send + Sync {
+    /// Only used by checks that release builds leave out.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     fn len(&self) -> usize;
     /// Remove and drop the value at `row`, moving the last value into its place.
     fn swap_remove(&mut self, row: usize);

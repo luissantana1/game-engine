@@ -82,11 +82,12 @@ cargo run -p engine-core -- [OPTIONS]
 | *(none)* | Local session with the demo scene |
 | `--synctest` | Local sync test: every frame is re-simulated from a snapshot and checksums are compared (finds non-determinism) |
 | `--input-delay <N>` | Input delay in frames (default 2) |
-| `--matchbox <URL>` | Peer-to-peer rollback session through GGRS + Matchbox, e.g. `ws://127.0.0.1:3536/room` |
+| `--matchbox <URL>` | Peer-to-peer rollback session through GGRS + Matchbox, e.g. `ws://127.0.0.1:3536/room`. Incomplete: it never adds the players, so the session doesn't start |
 | `--connect <ADDR>` | Connect to the UDP relay server (`crates/server`). Incomplete: remote inputs are not applied yet |
 | `--mod-dir <PATH>` | Load mods from a directory |
 | `--full-screen` | Borderless full screen (F11 toggles it while running) |
 | `--fighter` | Two-player fighter mode: the farmer and the fisherman on a stage with platforms (spec 007). Add `--synctest` to re-simulate every frame and report desyncs |
+| `--stage <NAME>` | With `--fighter`: the stage to play on, a file in `assets/stages` without `.json` (default: `default`) |
 | `--debug-ecb` | With `--fighter`: draw each fighter's stage-collision diamond (ECB) in orange |
 | `--debug-hitboxes` | With `--fighter`: draw where fighters can be hit (blue) and active hitboxes (red) |
 | `--auto-exit-after-seconds <N>` | Quit after N seconds (benchmarks, CI smoke runs) |
@@ -145,14 +146,37 @@ sides, up for an overhead kick, the side you face for a heavy swing in front,
 the other side for a kick behind (it never turns you), down for a stomp that
 drives an airborne target straight down.
 Ground attacks stop you moving, and landing during an aerial cuts it into its
-own landing lag. Attacks have startup, active and recovery frames
-(`crates/fighter-sim/src/defaults.rs`).
+own landing lag. Attacks have startup, active and recovery frames, set in
+the character's file (see "Changing characters and stages").
 A hit adds damage (percent, in the debug window), freezes both fighters for a
 moment and launches the target: further the more damage it has. Holding a
 direction as the freeze ends bends the launch (DI). The target has no control
 until its hitstun ends. Launched out of the arena, a fighter respawns with 0%
 and can't be hit for 2 seconds (it blinks). Tuning shared by all characters is
 in `CombatRules` (`crates/fighter-sim/src/combat.rs`).
+
+### Changing characters and stages
+
+Speeds, jumps, attacks, throws, shield and ledge values are in
+`assets/characters/<name>/<name>.fighter.json`, one file per character, and
+stages are in `assets/stages/<name>.json`. Edit, save and restart the game:
+nothing has to be rebuilt.
+
+- Distances are in metres, times in frames (60 per second), speeds in metres
+  per frame (`0.07` is 4.2 m/s), angles in degrees. Points are `[x, y]`; boxes
+  have a `center` and a `half` size, for a fighter facing right.
+- What each field means is written in `crates/fighter-sim/src`: `defaults.rs`
+  (movement, stages), `attack.rs`, `defense.rs`, `grab.rs`, `ledge.rs`.
+- A file with a mistake is not used: the log and the debug window (F3) name the
+  file and each wrong field, and the built-in values are used instead.
+- New stage: copy `default.json`, change it, and start with `--stage <name>`.
+  The first platform is the main one, with the ledges, and must be `"solid"`.
+- Mods (`--mod-dir`) can replace these files or add stages: put the file at the
+  same path inside the mod's folder and list it in `assets` in `mod.json`. If
+  several mods have it, the one with the highest `priority` wins.
+- Online players need the same files. A fingerprint of them is part of the match
+  state, so the session reports players whose files differ as out of sync.
+  (`--fighter` itself is local only for now.)
 
 Any controller SDL3 knows works (Xbox, PlayStation, Switch Pro and many
 more), and can be plugged in while the engine runs. Keyboard and gamepad
@@ -208,7 +232,8 @@ no hardware. A few tests that need a real GPU are `#[ignore]`d; run them with
 | `crates/mod-loader` | Mod manifests, dependencies, enable/disable, asset overlay |
 | `crates/asset-pipe` | Asset server and path resolution |
 | `crates/server` | UDP relay server for `--connect` |
-| `assets/characters` | Game-ready character models (`farmer`, `fisherman`, `guy`) |
+| `assets/characters` | Game-ready character models (`farmer`, `fisherman`, `guy`) and fighter files (`*.fighter.json`) |
+| `assets/stages` | Stage files for `--fighter` |
 | `documentation/` | Game Design Document and design docs (`.docx`), and `3d/`: the N64 character generator |
 | `specs/` | Specs, plans and task lists. Start with `specs/000-master-roadmap/tasks.md` |
 | `3d-models/` | Local, git-ignored folder for third-party models (not in the repository) |
@@ -325,7 +350,8 @@ Read `specs/000-master-roadmap/tasks.md` for the full task list and the
 latest reconciliation log.
 
 - **Done:** renderer, glTF + skinned animation with named clips, N64
-  materials, character generator (tested end to end with the fisherman), ECS with rollback snapshots, GGRS P2P sessions, sync testing,
+  materials, character generator (tested end to end with the fisherman), ECS with rollback snapshots, sync testing, GGRS P2P sessions (tested with two
+  simulated players; connecting over the internet is open, see `--matchbox`),
   mod loading basics, relay server scaffold.
 - **In progress:** spec 007, core fighter gameplay
   (`specs/007-fighter-gameplay/`). Phases A and B are done: fixed-point
@@ -334,9 +360,11 @@ latest reconciliation log.
   Phase C has the Melee-style movement and attacks with frame data
   (startup, active, recovery); its per-move ECB (T-623) is open. Phase D has
   hitboxes, damage, knockback, DI and hitstun.
-  **Next is Phase E:** ledges, stocks, winning a match and a HUD.
-- **Open:** `--connect` ignores remote inputs (task T-413); a two-peer GGRS
-  integration test; the remaining mod-system items (spec 006); CI wasm
+  Phase E added ledges, stocks, winning a match and a HUD, and Phase F
+  character and stage files. Phase H tests random matches: replayed, rolled
+  back, and between two players on a bad connection. **Next:** online
+  `--fighter` matches and presentation clean-up (Phase G).
+- **Open:** `--connect` ignores remote inputs (task T-413); the remaining mod-system items (spec 006); CI wasm
   build, benchmarks and release packaging (Phase 5).
 
 The design goals are in `documentation/Game Design Document.docx`:

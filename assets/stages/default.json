@@ -1,0 +1,20 @@
+{
+  "name": "default",
+  "platforms": [
+    { "rect": { "center": [0, -0.5], "half": [4, 0.5] }, "kind": "solid" },
+    {
+      "rect": { "center": [-2.2, 1.35], "half": [1.1, 0.05] },
+      "kind": "pass_through"
+    },
+    {
+      "rect": { "center": [2.2, 1.35], "half": [1.1, 0.05] },
+      "kind": "pass_through"
+    },
+    {
+      "rect": { "center": [0, 2.65], "half": [1.1, 0.05] },
+      "kind": "pass_through"
+    }
+  ],
+  "blast_zone": { "center": [0, 1.5], "half": [10, 7.5] },
+  "spawns": [[-2, 0], [2, 0], [-3, 0], [3, 0]]
+}

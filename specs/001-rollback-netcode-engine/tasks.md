@@ -97,7 +97,7 @@ description: "Task list for Rollback Netcode Engine feature implementation"
 
 - [ ] T019 [P] [US2] Contract test for `NetSession` creation and peer registration in `tests/contract/test_netcode.rs`
   (2026-12-13: no contract test file; session creation and `SessionFull` are covered only by unit tests in `crates/rollback-net/src/simulation.rs`)
-- [ ] T020 [P] [US2] Integration test for two-peer state sync with rollback in `tests/integration/test_rollback_sync.rs`
+- [x] T020 [P] [US2] Integration test for two-peer state sync with rollback in `crates/fighter-sim/tests/online.rs`
   (2026-12-13: not started. No two-peer test of the GGRS P2P path exists)
 - [x] T021 [P] [US2] Property-based test for state serialization round-trip in `tests/proptest/test_state_serialization.rs`
   (2026-12-13: `crates/ecs-core/tests/world_model.rs` (proptest: random world operations including snapshot/restore against a model))

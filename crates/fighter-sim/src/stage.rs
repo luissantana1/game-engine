@@ -161,28 +161,24 @@ pub fn collide(
         }
     }
 
-    // Walls: a side point inside a solid platform pushes the fighter out so
-    // that point sits on the wall.
+    // Walls: a solid platform pushes the diamond out sideways until it only
+    // touches. Usually that is a side point on the wall; at the platform's
+    // corners, which are above or below that point, it is the diamond's
+    // slope, so a fighter slides off a corner and can't drift in past it.
     for p in s.platforms.iter().filter(|p| p.kind == PlatformKind::Solid) {
-        let inside = |pt: Vec2Fx| {
-            let (lo, hi) = (p.rect.min(), p.rect.max());
-            pt.x > lo.x && pt.x < hi.x && pt.y > lo.y && pt.y < hi.y
-        };
-        let left_in = inside(f.ecb.left_point(f.position));
-        let right_in = inside(f.ecb.right_point(f.position));
-        let push_right = match (left_in, right_in) {
-            (true, false) => Some(true),
-            (false, true) => Some(false),
-            (true, true) => Some(f.position.x >= p.rect.center.x),
-            (false, false) => None,
-        };
-        if let Some(right) = push_right {
-            f.position.x = if right {
-                p.rect.max().x + f.ecb.half_width
-            } else {
-                p.rect.min().x - f.ecb.half_width
-            };
-            f.velocity.x = Fx::ZERO;
+        let (lo, hi) = (p.rect.min(), p.rect.max());
+        let reach = f
+            .ecb
+            .half_width_between(lo.y - f.position.y, hi.y - f.position.y);
+        if reach == Fx::ZERO || f.position.x + reach <= lo.x || f.position.x - reach >= hi.x {
+            continue;
+        }
+        if f.position.x >= p.rect.center.x {
+            f.position.x = hi.x + reach;
+            f.velocity.x = f.velocity.x.max(Fx::ZERO);
+        } else {
+            f.position.x = lo.x - reach;
+            f.velocity.x = f.velocity.x.min(Fx::ZERO);
         }
     }
 }

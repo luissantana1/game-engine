@@ -4,6 +4,8 @@
 
 use rollback_net::input::{INPUT_DOWN, INPUT_UP};
 
+use serde::{Deserialize, Serialize};
+
 use crate::action::Action;
 use crate::defaults::CharacterDef;
 use crate::fx::Fx;
@@ -14,7 +16,8 @@ use crate::state::Fighter;
 /// The direction a move is bound to. On the ground either side is
 /// forward: the attack turns to face the held direction first. In the air
 /// the side away from the facing is back.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MoveInput {
     Neutral,
     Forward,
@@ -27,7 +30,8 @@ pub enum MoveInput {
 
 /// One move's frame data. It lasts `startup + active + recovery` frames,
 /// counting the frame of the press as the first startup frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MoveDef {
     pub name: String,
     pub input: MoveInput,
@@ -48,7 +52,8 @@ pub struct MoveDef {
 }
 
 /// One area of a move that hits.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HitboxDef {
     /// First and last frame it is out, counted from the move's first
     /// active frame (0), so changing the startup doesn't move it.

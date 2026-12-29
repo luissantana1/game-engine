@@ -1,7 +1,7 @@
 # Tasks: Core Fighter Gameplay
 
 **Format**: `T-NNN [Phase] [007] Description (File) → Deps`
-**Decisions**: D1 fixed point approved and implemented (2026-12-14); open question 3 resolved: N64 characters from Phase B; D11 Melee-style ECB approved and implemented (2026-12-15); D12 run / walk modifier (2026-12-15); D7 (JSON) still open, needed by Phase F.
+**Decisions**: D1 fixed point approved and implemented (2026-12-14); open question 3 resolved: N64 characters from Phase B; D11 Melee-style ECB approved and implemented (2026-12-15); D12 run / walk modifier (2026-12-15); D7 JSON implemented (2026-12-27).
 **Status**: `[x]` done · `[~]` partial · `[ ]` not started
 **Spec**: [spec-fighter-gameplay.md](spec-fighter-gameplay.md) · **Plan**: [plan-fighter-gameplay.md](plan-fighter-gameplay.md)
 
@@ -68,10 +68,13 @@
 
 ## Phase F: Data-driven characters and stages
 
-- [ ] T-651 [F] [007] JSON schema + serde types, decimal → `Fx` at load (`fighter-sim/src/data.rs`) → T-622, T-633
-- [ ] T-652 [F] [007] Validation with field-level errors (`fighter-sim/src/validate.rs`) → T-651
-- [ ] T-653 [F] [007] Load from `assets/characters`, `assets/stages` and mods via the overlay; default fallback (`engine-core/src/`) → T-652
-- [ ] T-654 [F] [007] Session check: peers compare a hash of loaded definitions (`engine-core/src/`, `rollback-net/`) → T-653
+- [x] T-651 [F] [007] JSON schema + serde types, decimal → `Fx` at load (`fighter-sim/src/data.rs`) → T-622, T-633
+  - The files' fields are the structs' fields; unknown or missing ones are errors. `cargo run -p fighter-sim --example dump` prints the built-in character (`-- stage`: stage) as a file. `Rules::characters` has one character per player.
+- [x] T-652 [F] [007] Validation with field-level errors (`fighter-sim/src/validate.rs`) → T-651
+- [x] T-653 [F] [007] Load from `assets/characters`, `assets/stages` and mods via the overlay; default fallback (`engine-core/src/fighter_data.rs`) → T-652
+  - `--stage <name>` picks the stage. Which characters are played is still fixed (farmer, fisherman). Fixed on the way: `resolve_asset` preferred the mod with the lowest priority.
+- [x] T-654 [F] [007] Session check: peers compare a hash of loaded definitions (`fighter-sim/src/data.rs`, `state.rs`) → T-653
+  - `MatchState::rules_hash` is in the state checksum, so GGRS's desync detection compares it; no extra message. `fighter-sim/tests/online.rs` plays two peers over in-memory sockets with equal and with different files. Still to do once `--fighter` can be played online: a message that says the files differ, instead of a general desync.
 
 ## Phase G: Presentation
 
@@ -83,6 +86,8 @@
 
 ## Phase H: Determinism verification
 
-- [ ] T-671 [H] [007] Property test: random inputs, 2–4 players, 600 frames, run twice → identical checksums (`fighter-sim/tests/determinism.rs`) → T-642
-- [ ] T-672 [H] [007] Sync test with check distance 7 over random inputs (`fighter-sim/tests/`) → T-671
-- [ ] T-673 [H] [007] Two-peer GGRS test, in-memory sockets, artificial delay (closes spec 001 T020) (`rollback-net/tests/`) → T-642
+- [x] T-671 [H] [007] Property test: random inputs, 2–4 players, 600 frames, run twice → identical checksums (`fighter-sim/tests/determinism.rs`) → T-642
+  - Also checks that no fighter gets into an impossible state (stuck, inside the stage, standing on nothing, half a hold) and that random players reach every action. Found and fixed: drifting into the stage past its corners, and a fighter freed in mid-throw standing in the air.
+- [x] T-672 [H] [007] Sync test with check distance 7 over random inputs (`fighter-sim/tests/`) → T-671
+- [x] T-673 [H] [007] Two-peer GGRS test, in-memory sockets, artificial delay (closes spec 001 T020) (`fighter-sim/tests/online.rs`) → T-642
+  - Uses `GgrsGameSession` with delay, jitter and 15 % loss; both peers must end exactly like a match played without a network. Open: `GgrsGameSession::new_p2p` (used by `--matchbox`) never adds the players, so it always fails; `from_p2p` takes a session that has them.

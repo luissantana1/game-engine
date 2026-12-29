@@ -7,7 +7,7 @@ use rollback_net::input::{INPUT_DOWN, INPUT_UP};
 
 use crate::action::Action;
 use crate::attack::{self, HitboxDef, MovePhase};
-use crate::defaults::CharacterDef;
+use crate::defaults::{CharacterDef, of};
 use crate::defense;
 use crate::fx::{Fx, Vec2Fx};
 use crate::math::{Aabb, Facing, cos_deg, sin_deg};
@@ -151,7 +151,7 @@ struct Hit<'a> {
 /// Find and apply this frame's hits. `fighters` is in player order. All
 /// hits are found first and applied after, so two fighters hitting each
 /// other on the same frame both get hit, whoever is player 1.
-pub fn resolve(fighters: &mut [Fighter], c: &CharacterDef, r: &CombatRules) {
+pub fn resolve(fighters: &mut [Fighter], cast: &[CharacterDef], r: &CombatRules) {
     let mut hits: Vec<Hit> = Vec::new();
     for (a, attacker) in fighters.iter().enumerate() {
         for (t, target) in fighters.iter().enumerate() {
@@ -162,13 +162,13 @@ pub fn resolve(fighters: &mut [Fighter], c: &CharacterDef, r: &CombatRules) {
             {
                 continue;
             }
-            let hurt = hurtbox(target, c);
-            let shield = defense::bubble(target, c);
+            let hurt = hurtbox(target, of(cast, target));
+            let shield = defense::bubble(target, of(cast, target));
             let blocked = |area: &Aabb| shield.is_some_and(|s| defense::blocks(s, area));
             // The first box that touches is the one that counts. A shield
             // it touches stops it, whatever else it reaches.
-            if let Some((area, hitbox)) =
-                active_hitboxes(attacker, c).find(|(area, _)| blocked(area) || area.overlaps(&hurt))
+            if let Some((area, hitbox)) = active_hitboxes(attacker, of(cast, attacker))
+                .find(|(area, _)| blocked(area) || area.overlaps(&hurt))
             {
                 hits.push(Hit {
                     attacker: a,
@@ -200,6 +200,7 @@ pub fn resolve(fighters: &mut [Fighter], c: &CharacterDef, r: &CombatRules) {
                 Ordering::Greater => 1,
             };
             let t = &mut fighters[hit.target];
+            let c = of(cast, t);
             t.hitlag = t.hitlag.max(lag);
             // (Another hit this frame may already have got through.)
             if t.action == Action::Shield {
@@ -216,7 +217,7 @@ pub fn resolve(fighters: &mut [Fighter], c: &CharacterDef, r: &CombatRules) {
         let t = &mut fighters[hit.target];
         t.damage = (t.damage + hit.hitbox.damage).min(r.max_damage);
         t.hitlag = t.hitlag.max(lag);
-        let kb = knockback(hit.hitbox, t.damage, c.weight, r);
+        let kb = knockback(hit.hitbox, t.damage, of(cast, t).weight, r);
         if kb > launched[hit.target] {
             launched[hit.target] = kb;
             launch(t, kb, hit.hitbox.angle_deg, facing[hit.attacker], r);

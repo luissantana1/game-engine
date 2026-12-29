@@ -5,6 +5,8 @@ pub mod components;
 #[cfg(feature = "animation")]
 pub mod fight_camera;
 #[cfg(feature = "animation")]
+pub mod fighter_data;
+#[cfg(feature = "animation")]
 pub mod fighter_mode;
 pub mod fps;
 #[cfg(feature = "animation")]

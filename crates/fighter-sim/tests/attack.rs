@@ -55,11 +55,11 @@ impl Game {
     }
 
     fn name(&self) -> Option<String> {
-        current(&self.fighter(), &self.rules.character).map(|m| m.name.clone())
+        current(&self.fighter(), &self.rules.characters[0]).map(|m| m.name.clone())
     }
 
     fn mv(&self, name: &str) -> MoveDef {
-        let moves = &self.rules.character.moves;
+        let moves = &self.rules.characters[0].moves;
         moves.iter().find(|m| m.name == name).unwrap().clone()
     }
 
@@ -77,7 +77,7 @@ impl Game {
 
 #[test]
 fn phases_split_the_move_at_exact_frames() {
-    for m in &Rules::default().character.moves {
+    for m in &Rules::default().characters[0].moves {
         assert!(m.startup > 0 && m.active > 0 && m.recovery > 0, "{m:?}");
         let phases: Vec<_> = (0..m.total()).map(|n| m.phase(n).unwrap()).collect();
         let count = |p| phases.iter().filter(|q| **q == p).count() as u16;
@@ -140,7 +140,7 @@ fn direction_and_ground_or_air_pick_the_move() {
     g.run(RIGHT | ATTACK, 1);
     assert_eq!(g.name().as_deref(), Some("back_air"));
     // Without a back move, a side held in the air is the forward one.
-    let mut moves = g.rules.character.moves.clone();
+    let mut moves = g.rules.characters[0].moves.clone();
     moves.retain(|m| m.name != "back_air");
     let i = select_move(&moves, true, -1, Facing::Right, 0).unwrap();
     assert_eq!(moves[i as usize].name, "forward_air");
@@ -149,7 +149,7 @@ fn direction_and_ground_or_air_pick_the_move() {
 #[test]
 fn a_character_without_moves_ignores_the_button() {
     let mut g = Game::new();
-    g.rules.character.moves.clear();
+    g.rules.characters[0].moves.clear();
     let f = g.run(ATTACK, 1);
     assert_eq!((f.action, f.attack_id), (Action::Idle, 0));
 }
@@ -196,7 +196,7 @@ fn an_attack_out_of_a_run_slides_to_a_stop() {
     let mut g = Game::new();
     let run = g.run(RIGHT, 20);
     assert_eq!(run.action, Action::Run);
-    let traction = g.rules.character.traction;
+    let traction = g.rules.characters[0].traction;
     let f = g.run(RIGHT | ATTACK, 1);
     assert_eq!(g.name().as_deref(), Some("forward_attack"));
     assert_eq!(f.velocity.x, run.velocity.x - traction);
@@ -243,14 +243,14 @@ fn landing_cuts_an_aerial_into_its_own_landing_lag() {
     let f = g.until_landing(0);
     let lag = g.mv("up_air").landing_lag;
     assert_eq!((f.action, f.landing_lag), (Action::Landing, lag));
-    assert!(lag > g.rules.character.landing_lag_frames);
+    assert!(lag > g.rules.characters[0].landing_lag_frames);
     assert_eq!(g.run(0, lag as usize - 1).action, Action::Landing);
     assert_eq!(g.run(0, 1).action, Action::Idle);
     // The next plain landing has the normal lag again.
     g.run(JUMP, 1);
     g.run(0, 5);
     let f = g.until_landing(0);
-    assert_eq!(f.landing_lag, g.rules.character.landing_lag_frames);
+    assert_eq!(f.landing_lag, g.rules.characters[0].landing_lag_frames);
 }
 
 #[test]
@@ -268,7 +268,7 @@ fn aerials_right_out_of_a_short_hop() {
         g.run(dir | ATTACK, 1);
         assert_eq!(g.name().as_deref(), Some(name));
         let lag = if finishes {
-            g.rules.character.landing_lag_frames
+            g.rules.characters[0].landing_lag_frames
         } else {
             g.mv(name).landing_lag
         };
@@ -303,5 +303,5 @@ fn a_running_jump_keeps_its_momentum_through_an_aerial() {
     g.run(RIGHT | JUMP, 5);
     let f = g.run(RIGHT | ATTACK, 1);
     assert!(matches!(f.action, Action::Aerial { .. }));
-    assert!(f.velocity.x > g.rules.character.air_speed);
+    assert!(f.velocity.x > g.rules.characters[0].air_speed);
 }

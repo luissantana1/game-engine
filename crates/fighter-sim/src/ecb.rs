@@ -12,11 +12,14 @@
 
 use ecs_core::{StableHash, StableHasher};
 
+use serde::{Deserialize, Serialize};
+
 use crate::fx::{Fx, Vec2Fx};
 
 /// Offsets from the fighter's position. The diamond is symmetric left to
 /// right, so facing doesn't change it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Ecb {
     /// Height of the bottom point (floors, landing). Negative reaches below
     /// the feet.
@@ -50,6 +53,21 @@ impl Ecb {
 
     pub fn right_point(&self, position: Vec2Fx) -> Vec2Fx {
         Vec2Fx::new(position.x + self.half_width, position.y + self.side_y)
+    }
+
+    /// Half the diamond's width where it is widest between two heights
+    /// (relative to the position); zero if it isn't between them.
+    pub fn half_width_between(&self, low: Fx, high: Fx) -> Fx {
+        let (low, high) = (low.max(self.bottom), high.min(self.top));
+        if low >= high {
+            Fx::ZERO
+        } else if high < self.side_y {
+            self.half_width * ((high - self.bottom) / (self.side_y - self.bottom))
+        } else if low > self.side_y {
+            self.half_width * ((self.top - low) / (self.top - self.side_y))
+        } else {
+            self.half_width
+        }
     }
 
     /// Why this shape is unusable, if it is: the bottom point may not be

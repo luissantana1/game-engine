@@ -2,6 +2,8 @@
 
 use ecs_core::{StableHash, StableHasher};
 
+use serde::{Deserialize, Serialize};
+
 use crate::fx::{Fx, Vec2Fx};
 use crate::trig_table::SIN_TABLE;
 
@@ -52,7 +54,8 @@ impl StableHash for Facing {
 
 /// An axis-aligned box: a centre and half its size. Hitboxes and hurtboxes
 /// are written relative to the fighter's position, facing right.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Aabb {
     pub center: Vec2Fx,
     /// Half the width and half the height; never negative.

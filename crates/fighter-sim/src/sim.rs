@@ -8,7 +8,7 @@ use rollback_net::schedule::{FrameMeta, RollbackSchedule, SystemLabel};
 
 use crate::action::Action;
 use crate::combat::{self, CombatRules};
-use crate::defaults::{CharacterDef, StageDef, default_character, default_stage};
+use crate::defaults::{CharacterDef, StageDef, default_character, default_stage, of};
 use crate::defense;
 use crate::grab;
 use crate::ledge;
@@ -24,7 +24,9 @@ pub const MAX_PLAYERS: usize = 4;
 /// every peer and never changed during a match.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rules {
-    pub character: CharacterDef,
+    /// One per player, in player order; never empty (see
+    /// [`crate::defaults::of`]).
+    pub characters: Vec<CharacterDef>,
     pub stage: StageDef,
     pub combat: CombatRules,
     pub flow: MatchRules,
@@ -33,7 +35,7 @@ pub struct Rules {
 impl Default for Rules {
     fn default() -> Self {
         Rules {
-            character: default_character(),
+            characters: vec![default_character()],
             stage: default_stage(),
             combat: CombatRules::default(),
             flow: MatchRules::default(),
@@ -48,6 +50,7 @@ pub fn spawn_match(world: &mut World, players: u8, rules: &Rules) -> Vec<EntityI
     let m = world.spawn(());
     let state = MatchState {
         phase: match_flow::first_phase(players as usize, rules),
+        rules_hash: crate::data::fingerprint(rules),
         ..Default::default()
     };
     world.add_component(m, state);
@@ -62,29 +65,30 @@ pub fn spawn_match(world: &mut World, players: u8, rules: &Rules) -> Vec<EntityI
 
 /// One fighter, one frame, before hits.
 pub fn step_fighter(f: &mut Fighter, buttons: u32, rules: &Rules) {
+    let c = of(&rules.characters, f);
     let mut new = pressed(buttons, f.prev_buttons);
     f.prev_buttons = buttons;
     f.invulnerable = f.invulnerable.saturating_sub(1);
     if f.hitlag > 0 {
-        combat::tick_hitlag(f, buttons, new, &rules.character, &rules.combat);
+        combat::tick_hitlag(f, buttons, new, c, &rules.combat);
         return;
     }
-    defense::regrow(f, &rules.character);
-    if grab::step(f, buttons, new, &rules.character) {
+    defense::regrow(f, c);
+    if grab::step(f, buttons, new, c) {
         return;
     }
-    if ledge::step(f, buttons, new, &rules.character, &rules.stage) {
+    if ledge::step(f, buttons, new, c, &rules.stage) {
         return;
     }
     // Dropping through a platform happens before movement; its down press
     // is used up, so it isn't also a fast fall.
-    if stage::drop_through(f, new, &rules.character, &rules.stage) {
+    if stage::drop_through(f, new, c, &rules.stage) {
         use rollback_net::input::{INPUT_DOWN, INPUT_DOWN_FLICK};
         new &= !((INPUT_DOWN | INPUT_DOWN_FLICK) as u32);
     }
     let (prev_position, prev_ecb) = (f.position, f.ecb);
-    movement::apply(f, buttons, new, &rules.character);
-    stage::collide(f, prev_position, prev_ecb, &rules.character, &rules.stage);
+    movement::apply(f, buttons, new, c);
+    stage::collide(f, prev_position, prev_ecb, c, &rules.stage);
 }
 
 /// Advance the match one frame. `buttons[p]` is player `p`'s input; missing
@@ -125,9 +129,9 @@ pub fn step(world: &mut World, buttons: &[u32], rules: &Rules) {
     }
     if !rematch {
         // Ledges, hits and grabs come after everyone has moved.
-        ledge::catch(&mut fighters, &rules.character, &rules.stage);
-        combat::resolve(&mut fighters, &rules.character, &rules.combat);
-        grab::resolve(&mut fighters, &rules.character, &rules.combat);
+        ledge::catch(&mut fighters, &rules.characters, &rules.stage);
+        combat::resolve(&mut fighters, &rules.characters, &rules.combat);
+        grab::resolve(&mut fighters, &rules.characters, &rules.combat);
         match_flow::end_frame(&mut m, &mut fighters, rules);
     }
     m.frame += 1;

@@ -81,7 +81,7 @@ impl Game {
     /// Past the catch, throw with `button`; ends on the frame player 1 is
     /// let go.
     fn throw(&mut self, button: u32) {
-        self.run([0, 0], self.rules.character.grab.catch_frames as usize);
+        self.run([0, 0], self.rules.characters[0].grab.catch_frames as usize);
         self.run([button, 0], 1);
         for _ in 0..40 {
             if self.f(1).action == Action::Hitstun {
@@ -101,7 +101,7 @@ fn a_grab_beats_a_shield() {
     let (a, b) = (g.f(0), g.f(1));
     assert_eq!((a.action, b.action), (Action::Hold, Action::Grabbed));
     assert_eq!((a.partner, b.partner), (2, 1));
-    let d = g.rules.character.grab.hold_distance;
+    let d = g.rules.characters[0].grab.hold_distance;
     assert_eq!(b.position, a.position + Vec2Fx::new(d, Fx::ZERO));
     assert_eq!((b.facing, b.damage), (Facing::Left, Fx::ZERO));
 }
@@ -126,7 +126,7 @@ fn a_missed_grab_leaves_the_grabber_open() {
     let mut g = Game::new();
     g.edit(1, |f| f.position.x = Fx::from_int(3));
     g.run([GRAB, 0], 1);
-    let total = g.rules.character.grab.total() as usize;
+    let total = g.rules.characters[0].grab.total() as usize;
     g.run([JUMP, 0], total - 1);
     assert_eq!(g.f(0).action, Action::Grab);
     g.run([0, 0], 1);
@@ -159,7 +159,7 @@ fn a_grab_stops_at_an_edge() {
 #[test]
 fn attack_hits_the_held_fighter() {
     let mut g = Game::holding();
-    let d = g.rules.character.grab.clone();
+    let d = g.rules.characters[0].grab.clone();
     g.run([0, 0], d.catch_frames as usize);
     g.run([ATTACK, 0], 1);
     assert_eq!(g.f(0).action, Action::Pummel);
@@ -181,8 +181,8 @@ fn each_direction_throws_that_way() {
         (DOWN, ThrowDir::Down, 1),
     ] {
         let mut g = Game::holding();
-        let t: ThrowDef = g.rules.character.grab.throw(dir).clone();
-        g.run([0, 0], g.rules.character.grab.catch_frames as usize);
+        let t: ThrowDef = g.rules.characters[0].grab.throw(dir).clone();
+        g.run([0, 0], g.rules.characters[0].grab.catch_frames as usize);
         g.run([button, 0], 1);
         assert_eq!(g.f(0).action, Action::Throw { dir });
         assert_eq!(g.f(1).action, Action::Thrown);
@@ -210,7 +210,7 @@ fn a_direction_pressed_while_catching_throws_when_free() {
     let mut g = Game::holding();
     g.run([LEFT, 0], 2);
     assert_eq!(g.f(0).action, Action::Hold);
-    g.run([0, 0], g.rules.character.grab.catch_frames as usize);
+    g.run([0, 0], g.rules.characters[0].grab.catch_frames as usize);
     assert_eq!(
         g.f(0).action,
         Action::Throw {
@@ -241,7 +241,7 @@ fn the_held_fighter_breaks_free_sooner_by_pressing_and_later_when_hurt() {
                 assert_eq!(b.action, Action::GrabRelease);
                 assert!(a.velocity.x < Fx::ZERO && b.velocity.x > Fx::ZERO);
                 assert_eq!((a.partner, b.partner), (0, 0));
-                g.run([0, 0], g.rules.character.grab.release_frames as usize);
+                g.run([0, 0], g.rules.characters[0].grab.release_frames as usize);
                 assert_eq!(g.f(0).action, Action::Idle);
                 assert_eq!(g.f(1).action, Action::Idle);
                 return n;
@@ -250,7 +250,7 @@ fn the_held_fighter_breaks_free_sooner_by_pressing_and_later_when_hurt() {
         panic!("held for ever");
     };
     let plain = escape(0, false);
-    assert_eq!(plain, Game::new().rules.character.grab.escape_base);
+    assert_eq!(plain, Game::new().rules.characters[0].grab.escape_base);
     assert!(escape(0, true) < plain * 2 / 3);
     assert_eq!(escape(80, false), plain + 80);
 }
@@ -302,7 +302,7 @@ fn a_throw_over_the_edge_leaves_the_target_off_the_stage() {
     g.edit(0, |f| f.position.x = edge - r(1, 10));
     g.edit(1, |f| f.position.x = edge);
     g.grab(0);
-    g.run([0, 0], g.rules.character.grab.escape_base as usize + 3);
+    g.run([0, 0], g.rules.characters[0].grab.escape_base as usize + 3);
     assert_eq!((g.f(1).grounded, g.f(1).action), (false, Action::Fall));
 }
 
@@ -336,4 +336,24 @@ fn how_far_throws_send() {
         assert!(all[2].1 > all[3].1, "up is higher than down");
         assert!(all[3].0 < Fx::from_int(2), "down stays close");
     }
+}
+
+#[test]
+fn a_fighter_freed_in_the_middle_of_a_throw_falls() {
+    let mut g = Game::with(3);
+    g.grab(0);
+    g.run([0, 0], g.rules.characters[0].grab.catch_frames as usize);
+    g.run([UP, 0], 1);
+    while g.f(1).position.y < r(3, 10) {
+        g.run([0, 0], 1);
+    }
+    assert_eq!(g.f(1).action, Action::Thrown);
+    // The thrower is hit.
+    g.edit(0, |f| (f.action, f.hitstun) = (Action::Hitstun, 20));
+    g.run([0, 0], 1);
+    let freed = g.f(1);
+    assert_eq!((freed.action, freed.grounded), (Action::Fall, false));
+    assert!(freed.position.y > r(2, 10), "{:?}", freed.position);
+    g.run([0, 0], 40);
+    assert!(g.f(1).grounded);
 }

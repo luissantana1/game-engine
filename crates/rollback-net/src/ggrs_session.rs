@@ -1,6 +1,6 @@
 use ecs_core::WorldSnapshot;
 use ecs_core::world::World;
-use ggrs::{Config, GgrsRequest, PlayerHandle, SessionBuilder, SessionState};
+use ggrs::{Config, GgrsError, GgrsRequest, PlayerHandle, SessionBuilder, SessionState};
 use matchbox_socket::PeerId;
 use serde::{Deserialize, Serialize};
 
@@ -136,13 +136,23 @@ impl GgrsGameSession {
                 NetError::ConnectionFailed(format!("failed to start ggrs p2p session: {e}"))
             })?;
 
-        Ok(Self {
+        Ok(Self::from_p2p(session, schedule, registry))
+    }
+
+    /// Drive a ggrs P2P session that was built elsewhere, with its players
+    /// already added.
+    pub fn from_p2p(
+        session: ggrs::P2PSession<GgrsConfig>,
+        schedule: RollbackSchedule,
+        registry: RollbackRegistry,
+    ) -> Self {
+        Self {
             session: GgrsSessionVariant::P2P(Box::new(session)),
             world: World::new(),
             schedule,
             registry,
             rollback_count: 0,
-        })
+        }
     }
 
     pub fn world(&self) -> &World {
@@ -208,13 +218,26 @@ impl GgrsGameSession {
 
         let requests = match requests {
             Ok(reqs) => reqs,
-            Err(_) => {
+            Err(e) => {
+                // Still connecting, or too far ahead of the other player:
+                // nothing is wrong, the frame is just not played yet.
+                let waiting = matches!(
+                    e,
+                    GgrsError::NotSynchronized | GgrsError::PredictionThreshold
+                );
+                // The sync test replayed a frame with a different result.
+                let desync_detected = matches!(e, GgrsError::MismatchedChecksum { .. });
+                let events = if waiting || desync_detected {
+                    Vec::new()
+                } else {
+                    vec![GgrsEvent::Disconnected { player: 0 }]
+                };
                 return FrameResult {
                     frame: self.current_frame(),
                     rollback_count: self.rollback_count,
-                    desync_detected: false,
+                    desync_detected,
                     confirmed_frame: 0,
-                    events: vec![GgrsEvent::Disconnected { player: 0 }],
+                    events,
                 };
             }
         };

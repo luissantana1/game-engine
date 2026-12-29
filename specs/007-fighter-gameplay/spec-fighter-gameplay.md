@@ -3,7 +3,7 @@
 **Date**: 2026-12-13
 **Plan**: [plan-fighter-gameplay.md](plan-fighter-gameplay.md)
 **Tasks**: [tasks.md](tasks.md)
-**Status**: Draft (not implemented). Decisions D1 and D7 await approval.
+**Status**: In progress; Phases A to F and H implemented except T-623; G is open (see tasks.md). D1 and D7 are decided.
 
 **Source docs** (in `documentation/`):
 
@@ -56,7 +56,7 @@ components in the rollback `World`, its systems run in the
 | D4 | `SkeletalMeshComponent` and `AnimatorComponent` move out of the rollback world into an engine-core presentation store. The clip and time to show are derived from the fighter's `(action, action_frame)`. | GDD §6. Today they are snapshotted and checksummed every frame. Deriving the pose from simulation state makes it rollback-correct without saving it. |
 | D5 | Hit tracking is a `hit_mask: u8` on the attacker (bit *n* = player *n* already hit), cleared when an attack starts. | The doc's `HashSet<u32>` has a non-deterministic iteration order and clears every 120 frames, which lets a long move hit twice. |
 | D6 | The simulation is 2D on the X/Y plane. The renderer places fighters at world `(x, y, 0)` facing ±X; the camera looks down −Z. | GDD §9: side view, not first person. |
-| D7 | Character files are JSON (proposed; needs approval), loaded with `serde_json`, which is already a workspace dependency. Decimal values are converted to `Fx` once, at load. | GDD §5.2 allows `.ron` or `.json`; JSON matches `mod.json` and adds no dependency. |
+| D7 | Character files are JSON (implemented 2026-12-27), loaded with `serde_json`, which is already a workspace dependency. Decimal values are converted to `Fx` once, at load. | GDD §5.2 allows `.ron` or `.json`; JSON matches `mod.json` and adds no dependency. |
 | D8 | Hitstun = `knockback × hitstun_factor` (DI doc), replacing the frame-data doc's fixed 20 frames. | One rule for all moves; stronger hits stun longer. |
 | D9 | Jump and attack trigger on the **press** edge. Last frame's buttons are part of the fighter state. | Holding a button must not repeat jumps; edge detection must be rolled back with everything else. |
 | D10 | Up to 4 fighters; the `u8` hit mask allows 8 later (GDD §3.1). | |
@@ -319,7 +319,7 @@ it changes with state and is needed from the previous frame.
 | Shape | Grounded: `CharacterDef::ecb_ground`, with `bottom = 0` (locked to the position). Airborne: `ecb_air`; its bottom usually sits above the feet and is **never below them** (`bottom ≥ 0`, as Melee clamps it). From Phase C an action can give one ECB per frame (`MoveDef::ecb`), baked from its clip's bones; missing frames use the state's shape. |
 | Landing | Falling, the bottom point was on or above a platform top last frame and is on or below it now (swept, so no fall speed passes through), and the position is inside the platform's X range → position on the top, grounded, jumps refilled, ECB = ground shape. A bottom point closer to the feet lands sooner: that is how aerials that reach down land early. A dropped-through platform is skipped (below). |
 | Edges | Grounded fighters stay up while the bottom point (the position) is over the platform; past the edge they fall with the ground jump spent. (Walking will teeter instead, T-628.) |
-| Walls | A side point inside a solid platform pushes the fighter out so that point sits on the wall; horizontal speed stops. |
+| Walls | A solid platform pushes the diamond out sideways until it only touches: a side point on the wall, or the diamond's slope at the platform's corners (2026-12-29; before, only side points counted and fighters drifted in past a corner). Speed into the wall stops. |
 | Ceilings | Rising, the top point crossing the underside of a solid platform → stopped just below it, upward speed 0. |
 | Pass-through platforms | Only their top counts: fighters jump up through them and land on them. Down **pressed** while standing on one drops through: airborne, ground jump spent, downward speed `drop_speed`, horizontal speed clamped to air speed, and that platform **ignored** by landing (`Fighter::skip_platform`) until the bottom point is below it. |
 | Lock | Leaving the ground (jump, walking or running off, dropping through) sets `ecb_lock = airborne_lock_frames` (10). While it is above 0 only the **bottom point** keeps its height (at the feet); the other points follow the state's shape. It counts down once per frame (Phase D: hitlag also counts it down). |
@@ -490,7 +490,7 @@ New crate `crates/fighter-sim`: `ecs-core`, `rollback-net`, `serde`,
 
 1. **D1 fixed point vs. `f32`.** Fixed point is recommended. Keeping `f32`
    is simpler to write but leaves cross-platform determinism unproven.
-2. **D7 JSON vs. RON** for character files.
+2. ~~D7 JSON vs. RON for character files.~~ Resolved (2026-12-27): JSON.
 3. ~~Boxes or the 3D characters?~~ Resolved (2026-12-14): the N64
    characters (farmer, fisherman) are drawn from Phase B on. They have idle,
    walk, jump and chop clips; hitstun and other attacks need new clips from

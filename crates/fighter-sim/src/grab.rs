@@ -15,9 +15,11 @@ use std::cmp::Reverse;
 
 use rollback_net::input::{INPUT_ATTACK, INPUT_DOWN, INPUT_UP};
 
+use serde::{Deserialize, Serialize};
+
 use crate::action::Action;
 use crate::combat::{self, CombatRules};
-use crate::defaults::CharacterDef;
+use crate::defaults::{CharacterDef, of};
 use crate::fx::{Fx, Vec2Fx};
 use crate::math::Aabb;
 use crate::movement::{self, set_action};
@@ -32,7 +34,8 @@ pub enum ThrowDir {
 }
 
 /// One throw. Speeds and angle as in `HitboxDef`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ThrowDef {
     /// Frame the held fighter is let go, and frames in all.
     pub release: u16,
@@ -47,7 +50,8 @@ pub struct ThrowDef {
     pub path: Vec<(u16, Vec2Fx)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GrabDef {
     /// Frame data of the grab: it can catch in its active frames.
     pub startup: u16,
@@ -272,7 +276,7 @@ fn carried(t: &ThrowDef, frame: u16, hold: Fx) -> Vec2Fx {
 }
 
 /// Break the two apart: both stagger back.
-fn part(a: &mut Fighter, b: &mut Fighter, c: &CharacterDef) {
+fn part(a: &mut Fighter, b: &mut Fighter, cast: &[CharacterDef]) {
     let away = if a.position.x == b.position.x {
         a.facing.sign()
     } else {
@@ -281,7 +285,7 @@ fn part(a: &mut Fighter, b: &mut Fighter, c: &CharacterDef) {
     for (f, dir) in [(a, -away), (b, away)] {
         f.partner = 0;
         set_action(f, Action::GrabRelease);
-        f.velocity = Vec2Fx::new(c.grab.release_speed * dir, Fx::ZERO);
+        f.velocity = Vec2Fx::new(of(cast, f).grab.release_speed * dir, Fx::ZERO);
     }
 }
 
@@ -299,17 +303,17 @@ fn pair(fighters: &mut [Fighter], a: usize, b: usize) -> (&mut Fighter, &mut Fig
 /// After everyone has moved and been hit: carry held fighters along, hit
 /// and throw them, let them break free, and take hold of new ones.
 /// `fighters` is in player order.
-pub fn resolve(fighters: &mut [Fighter], c: &CharacterDef, r: &CombatRules) {
-    settle(fighters);
+pub fn resolve(fighters: &mut [Fighter], cast: &[CharacterDef], r: &CombatRules) {
+    settle(fighters, cast);
     for h in 0..fighters.len() {
         if holds(&fighters[h])
             && let Some(v) = partner(fighters, h)
         {
             let (holder, victim) = pair(fighters, h, v);
-            carry(holder, victim, c, r);
+            carry(holder, victim, cast, r);
         }
     }
-    catch(fighters, c);
+    catch(fighters, cast);
 }
 
 fn partner(fighters: &[Fighter], i: usize) -> Option<usize> {
@@ -318,7 +322,16 @@ fn partner(fighters: &[Fighter], i: usize) -> Option<usize> {
 }
 
 /// A hit (or leaving the arena) can end one side of a hold: free the other.
-fn settle(fighters: &mut [Fighter]) {
+fn settle(fighters: &mut [Fighter], cast: &[CharacterDef]) {
+    // Swung up off the floor by a throw that is now over.
+    let lifted: Vec<bool> = (0..fighters.len())
+        .map(|i| {
+            fighters[i].grounded
+                && !holds(&fighters[i])
+                && partner(fighters, i)
+                    .is_some_and(|p| fighters[i].position.y > fighters[p].position.y)
+        })
+        .collect();
     let broken: Vec<bool> = (0..fighters.len())
         .map(|i| {
             partner(fighters, i).is_none_or(|p| {
@@ -328,8 +341,19 @@ fn settle(fighters: &mut [Fighter]) {
             })
         })
         .collect();
-    for (f, _) in fighters.iter_mut().zip(broken).filter(|(_, b)| *b) {
+    for ((f, broken), lifted) in fighters.iter_mut().zip(broken).zip(lifted) {
+        if !broken {
+            continue;
+        }
         f.partner = 0;
+        if lifted {
+            f.grounded = false;
+            f.jumps_left = of(cast, f).max_jumps.saturating_sub(1);
+            if held(f) {
+                f.velocity = Vec2Fx::ZERO;
+                set_action(f, Action::Fall);
+            }
+        }
         // (A throw goes on after letting go.)
         if held(f) || matches!(f.action, Action::Hold | Action::Pummel) {
             f.velocity = Vec2Fx::ZERO;
@@ -338,14 +362,14 @@ fn settle(fighters: &mut [Fighter]) {
     }
 }
 
-fn carry(holder: &mut Fighter, victim: &mut Fighter, c: &CharacterDef, r: &CombatRules) {
-    let g = &c.grab;
+fn carry(holder: &mut Fighter, victim: &mut Fighter, cast: &[CharacterDef], r: &CombatRules) {
+    let g = &of(cast, holder).grab;
     let place = |victim: &mut Fighter, at: Vec2Fx| {
         victim.position = holder.position + Vec2Fx::new(at.x * holder.facing.sign(), at.y);
     };
     let Action::Throw { dir } = holder.action else {
         if victim.held_frames == 0 {
-            part(holder, victim, c);
+            part(holder, victim, cast);
         } else if holder.action == Action::Pummel && holder.action_frame == g.pummel_hit {
             victim.damage = (victim.damage + g.pummel_damage).min(r.max_damage);
         }
@@ -370,7 +394,7 @@ fn carry(holder: &mut Fighter, victim: &mut Fighter, c: &CharacterDef, r: &Comba
         t.base_knockback,
         t.knockback_scaling,
         victim.damage,
-        c.weight,
+        of(cast, victim).weight,
         r,
     );
     let facing = if dir == ThrowDir::Back {
@@ -395,16 +419,17 @@ fn can_be_grabbed(f: &Fighter, c: &CharacterDef) -> bool {
 /// Take hold of the closest fighter in reach. Two grabbing each other on
 /// the same frame push each other off; two grabbing a third, the closer
 /// one gets them (the first in player order on a tie).
-fn catch(fighters: &mut [Fighter], c: &CharacterDef) {
+fn catch(fighters: &mut [Fighter], cast: &[CharacterDef]) {
     let mut catches: Vec<(Fx, usize, usize)> = Vec::new();
     for (a, grabber) in fighters.iter().enumerate() {
-        let Some(area) = reach(grabber, c).filter(|_| grabber.hitlag == 0) else {
+        let Some(area) = reach(grabber, of(cast, grabber)).filter(|_| grabber.hitlag == 0) else {
             continue;
         };
         let closest = fighters
             .iter()
             .enumerate()
             .filter(|(t, target)| {
+                let c = of(cast, target);
                 *t != a && can_be_grabbed(target, c) && area.overlaps(&combat::hurtbox(target, c))
             })
             .map(|(t, target)| ((target.position.x - grabber.position.x).abs(), a, t))
@@ -422,15 +447,16 @@ fn catch(fighters: &mut [Fighter], c: &CharacterDef) {
         (busy[a], busy[t]) = (true, true);
         let (holder, victim) = pair(fighters, a, t);
         if mutual(a, t) {
-            part(holder, victim, c);
+            part(holder, victim, cast);
         } else {
-            take(holder, victim, c);
+            take(holder, victim, cast);
         }
     }
 }
 
-fn take(holder: &mut Fighter, victim: &mut Fighter, c: &CharacterDef) {
-    let g = &c.grab;
+fn take(holder: &mut Fighter, victim: &mut Fighter, cast: &[CharacterDef]) {
+    let g = &of(cast, holder).grab;
+    let c = of(cast, victim);
     if victim.action != Action::Hitstun {
         holder.combo = 0;
     }

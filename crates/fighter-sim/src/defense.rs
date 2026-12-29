@@ -14,6 +14,8 @@ use rollback_net::input::{
     INPUT_ATTACK, INPUT_DOWN, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, INPUT_SHIELD, INPUT_UP,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::action::Action;
 use crate::defaults::CharacterDef;
 use crate::fx::{Fx, Vec2Fx};
@@ -22,7 +24,8 @@ use crate::math::{Aabb, Facing, sin_deg};
 use crate::movement::{self, set_action};
 use crate::state::Fighter;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ShieldDef {
     /// Strength of a whole shield, in percent of damage it can take.
     pub max: Fx,
@@ -52,14 +55,16 @@ pub struct ShieldDef {
 }
 
 /// A dodge: can't be hit from frame `safe_from` for `safe_frames`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DodgeTiming {
     pub frames: u16,
     pub safe_from: u16,
     pub safe_frames: u16,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DodgeDef {
     pub spot: DodgeTiming,
     pub roll: DodgeTiming,

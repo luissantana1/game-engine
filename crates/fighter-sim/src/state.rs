@@ -150,6 +150,10 @@ pub struct MatchState {
     pub phase: MatchPhase,
     /// Frames since `phase` started.
     pub phase_frames: u16,
+    /// `data::fingerprint` of the rules: players with different character
+    /// or stage files differ here from the first frame on, so the session
+    /// reports them as out of sync.
+    pub rules_hash: u64,
 }
 
 impl StableHash for MatchState {
@@ -162,6 +166,7 @@ impl StableHash for MatchState {
             MatchPhase::Finished { winner: Some(p) } => 3 + p,
         });
         h.write_u16(self.phase_frames);
+        h.write_u64(self.rules_hash);
     }
 }
 

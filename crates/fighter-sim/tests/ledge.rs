@@ -85,7 +85,7 @@ impl Game {
     /// Hanging and free to act.
     fn ready() -> Game {
         let mut g = Game::hanging();
-        g.run(&[0], g.rules.character.ledge.catch_frames as usize);
+        g.run(&[0], g.rules.characters[0].ledge.catch_frames as usize);
         assert_eq!(g.f(0).action, Action::LedgeHang);
         g
     }
@@ -97,7 +97,7 @@ fn falling_beside_either_ledge_catches_it() {
         let mut g = Game::new(1);
         g.falling(0, r(x, 10));
         g.run(&[0], 20);
-        let (f, l) = (g.f(0), &g.rules.character.ledge);
+        let (f, l) = (g.f(0), &g.rules.characters[0].ledge);
         assert_eq!((f.action, f.facing), (Action::LedgeHang, facing));
         let out = l.hang_out * -facing.sign();
         assert_eq!(
@@ -105,7 +105,10 @@ fn falling_beside_either_ledge_catches_it() {
             Vec2Fx::new(Fx::from_int(corner) + out, -l.hang_down)
         );
         assert_eq!(f.velocity, Vec2Fx::ZERO);
-        assert_eq!(f.jumps_left, g.rules.character.max_jumps, "jumps refilled");
+        assert_eq!(
+            f.jumps_left, g.rules.characters[0].max_jumps,
+            "jumps refilled"
+        );
         assert!(f.invulnerable > 0);
     }
 }
@@ -162,7 +165,7 @@ fn toward_the_stage_or_up_climbs_onto_it() {
         let mut g = Game::ready();
         g.step(&[press]);
         assert_eq!(g.f(0).action, Action::LedgeClimb);
-        let l = g.rules.character.ledge.clone();
+        let l = g.rules.characters[0].ledge.clone();
         let mut last = g.f(0).position;
         for n in 1..l.climb.frames {
             g.step(&[0]);
@@ -178,7 +181,7 @@ fn toward_the_stage_or_up_climbs_onto_it() {
             f.position,
             Vec2Fx::new(Fx::from_int(4) - l.climb.distance, Fx::ZERO)
         );
-        assert_eq!(f.jumps_left, g.rules.character.max_jumps);
+        assert_eq!(f.jumps_left, g.rules.characters[0].max_jumps);
     }
 }
 
@@ -186,7 +189,7 @@ fn toward_the_stage_or_up_climbs_onto_it() {
 fn the_first_frame_after_a_climb_is_free_to_act() {
     let mut g = Game::ready();
     g.step(&[UP]);
-    g.run(&[0], g.rules.character.ledge.climb.frames as usize - 1);
+    g.run(&[0], g.rules.characters[0].ledge.climb.frames as usize - 1);
     g.step(&[ATTACK]);
     assert!(matches!(g.f(0).action, Action::Attack { .. }));
 }
@@ -215,7 +218,7 @@ fn away_or_down_lets_go_and_the_ledge_cannot_be_caught_again_at_once() {
         assert_eq!((f.action, f.jumps_left), (Action::Fall, 1));
         g.step(&[0]);
         assert!(!g.f(0).fast_falling);
-        for _ in 0..g.rules.character.ledge.cooldown_frames - 2 {
+        for _ in 0..g.rules.characters[0].ledge.cooldown_frames - 2 {
             g.edit(0, |f| f.position.y = -r(9, 10));
             g.step(&[0]);
             assert_eq!(g.f(0).action, Action::Fall);
@@ -225,7 +228,7 @@ fn away_or_down_lets_go_and_the_ledge_cannot_be_caught_again_at_once() {
 
 #[test]
 fn a_press_while_catching_is_remembered() {
-    let catch = Game::new(1).rules.character.ledge.catch_frames as usize;
+    let catch = Game::new(1).rules.characters[0].ledge.catch_frames as usize;
     for (press, action) in [(JUMP, Action::Jump), (UP, Action::LedgeClimb)] {
         let mut g = Game::hanging();
         g.step(&[press]);
@@ -239,7 +242,7 @@ fn a_press_while_catching_is_remembered() {
 #[test]
 fn hanging_too_long_lets_go() {
     let mut g = Game::hanging();
-    let max = g.rules.character.ledge.max_hang_frames as usize;
+    let max = g.rules.characters[0].ledge.max_hang_frames as usize;
     g.run(&[0], max - 1);
     assert_eq!(g.f(0).action, Action::LedgeHang);
     g.step(&[0]);
@@ -302,7 +305,7 @@ fn a_hanging_fighter_can_be_hit_off_once_the_invulnerability_ends() {
         let mut w = g.f(0);
         w.position = at;
         let mut both = [w, g.f(1)];
-        fighter_sim::combat::resolve(&mut both, &g.rules.character, &g.rules.combat);
+        fighter_sim::combat::resolve(&mut both, &g.rules.characters, &g.rules.combat);
         assert_eq!(both[1].action == Action::Hitstun, hit);
         assert_eq!(both[1].ledge_used, !hit, "a hit restores it");
     }
@@ -311,7 +314,7 @@ fn a_hanging_fighter_can_be_hit_off_once_the_invulnerability_ends() {
 #[test]
 fn shield_rolls_onto_the_stage_past_whoever_waits() {
     let mut g = Game::hanging();
-    let l = g.rules.character.ledge.clone();
+    let l = g.rules.characters[0].ledge.clone();
     g.run(&[0], l.catch_frames as usize);
     g.step(&[SHIELD]);
     assert_eq!(g.f(0).action, Action::LedgeRoll);
@@ -343,7 +346,7 @@ fn attack_gets_up_with_a_sweep() {
     while g.f(0).action != Action::LedgeHang {
         g.step(&[0]);
     }
-    let c = g.rules.character.clone();
+    let c = g.rules.characters[0].clone();
     let mv = c.moves.iter().find(|m| m.name == "ledge_attack").unwrap();
     assert_eq!(mv.total(), c.ledge.attack.frames);
     g.run(&[0], c.ledge.catch_frames as usize);
@@ -377,6 +380,6 @@ fn the_ledge_attack_only_comes_from_a_ledge() {
         g.run(&[0], 90);
         g.step(&[buttons]);
         let mv = g.f(0).action.move_index().unwrap() as usize;
-        assert_ne!(g.rules.character.moves[mv].name, "ledge_attack");
+        assert_ne!(g.rules.characters[0].moves[mv].name, "ledge_attack");
     }
 }

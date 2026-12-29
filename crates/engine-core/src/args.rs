@@ -38,6 +38,13 @@ pub struct CliArgs {
 
     #[arg(
         long,
+        default_value = "default",
+        help = "With --fighter: the stage, a file name in assets/stages without .json"
+    )]
+    pub stage: String,
+
+    #[arg(
+        long,
         help = "With --fighter: draw each fighter's stage-collision diamond (ECB)"
     )]
     pub debug_ecb: bool,

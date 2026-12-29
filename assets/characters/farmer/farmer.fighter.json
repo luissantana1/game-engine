@@ -1,0 +1,408 @@
+{
+  "name": "Farmer",
+  "walk_speed": 0.035,
+  "walk_start_speed": 0.01,
+  "walk_accel": 0.00083,
+  "dash_speed": 0.06,
+  "dash_frames": 16,
+  "dash_reverse_frames": 16,
+  "run_speed": 0.07,
+  "run_accel": 0.005,
+  "traction": 0.003,
+  "run_brake_frames": 10,
+  "run_turn_frames": 14,
+  "jumpsquat_frames": 4,
+  "landing_lag_frames": 4,
+  "air_speed": 0.04,
+  "air_accel": 0.003,
+  "air_friction": 0.0006,
+  "launch_drag": 0.002,
+  "jump_velocity": 0.16,
+  "hop_velocity": 0.104,
+  "jump_carry": 1,
+  "jump_boost": 0.025,
+  "jump_max_speed": 0.065,
+  "jump_frames": 38,
+  "double_jump_velocity": 0.15,
+  "double_jump_speed": 0.04,
+  "max_jumps": 2,
+  "gravity": 0.008,
+  "max_fall_speed": 0.12,
+  "fast_fall_speed": 0.17,
+  "fast_fall_flick_frames": 4,
+  "ecb_ground": { "bottom": 0, "side_y": 0.5, "half_width": 0.2, "top": 1 },
+  "ecb_air": { "bottom": 0.12, "side_y": 0.55, "half_width": 0.2, "top": 1 },
+  "airborne_lock_frames": 10,
+  "drop_speed": 0.02,
+  "weight": 1,
+  "hurtbox": { "center": [0, 0.5], "half": [0.18, 0.5] },
+  "shield": {
+    "max": 50,
+    "drain": 0.16666,
+    "regen": 0.08333,
+    "radius_full": 0.62,
+    "radius_empty": 0.12,
+    "center_y": 0.5,
+    "min_frames": 6,
+    "drop_frames": 8,
+    "stun_base": 2,
+    "stun_divisor": 2,
+    "push_base": 0.02,
+    "push_scaling": 0.003,
+    "dizzy_frames": 180,
+    "after_break": 25
+  },
+  "dodge": {
+    "spot": { "frames": 24, "safe_from": 2, "safe_frames": 14 },
+    "roll": { "frames": 30, "safe_from": 4, "safe_frames": 16 },
+    "roll_move_frames": 18,
+    "roll_speed": 0.09,
+    "air": { "frames": 44, "safe_from": 4, "safe_frames": 25 },
+    "air_speed": 0.18,
+    "air_decay": 0.9,
+    "air_float_frames": 28,
+    "landing_lag": 10
+  },
+  "grab": {
+    "startup": 6,
+    "active": 3,
+    "recovery": 21,
+    "reach": { "center": [0.33, 0.55], "half": [0.27, 0.2] },
+    "hold_distance": 0.42,
+    "catch_frames": 8,
+    "pummel_frames": 20,
+    "pummel_hit": 8,
+    "pummel_damage": 2,
+    "escape_base": 90,
+    "escape_per_damage": 1,
+    "escape_per_press": 6,
+    "release_frames": 24,
+    "release_speed": 0.05,
+    "forward": {
+      "release": 12,
+      "frames": 30,
+      "damage": 8,
+      "base_knockback": 0.085,
+      "knockback_scaling": 0.0013,
+      "angle_deg": 40,
+      "path": [[7, [0.28, 0.04]], [12, [0.5, 0.08]]]
+    },
+    "back": {
+      "release": 18,
+      "frames": 38,
+      "damage": 10,
+      "base_knockback": 0.085,
+      "knockback_scaling": 0.0017,
+      "angle_deg": 42,
+      "path": [[6, [0.4, 0.12]], [12, [0, 0.66]], [18, [-0.52, 0.2]]]
+    },
+    "up": {
+      "release": 12,
+      "frames": 30,
+      "damage": 6,
+      "base_knockback": 0.11,
+      "knockback_scaling": 0.0011,
+      "angle_deg": 88,
+      "path": [[6, [0.38, 0]], [12, [0.06, 0.56]]]
+    },
+    "down": {
+      "release": 16,
+      "frames": 32,
+      "damage": 5,
+      "base_knockback": 0.09,
+      "knockback_scaling": 0.0006,
+      "angle_deg": 76,
+      "path": [[8, [0.34, 0.34]], [12, [0.42, 0]], [16, [0.42, 0]]]
+    }
+  },
+  "ledge": {
+    "grab_out": 0.45,
+    "grab_down_min": 0.25,
+    "grab_down_max": 1.15,
+    "hang_out": 0.22,
+    "hang_down": 0.8,
+    "catch_frames": 7,
+    "invulnerable_frames": 36,
+    "max_hang_frames": 300,
+    "cooldown_frames": 30,
+    "climb": {
+      "frames": 32,
+      "rise_frames": 16,
+      "move_frames": 32,
+      "invulnerable_frames": 28,
+      "distance": 0.3
+    },
+    "roll": {
+      "frames": 46,
+      "rise_frames": 16,
+      "move_frames": 36,
+      "invulnerable_frames": 36,
+      "distance": 1.6
+    },
+    "attack": {
+      "frames": 46,
+      "rise_frames": 16,
+      "move_frames": 22,
+      "invulnerable_frames": 23,
+      "distance": 0.3
+    },
+    "jump_velocity": 0.18,
+    "jump_speed": 0.02
+  },
+  "moves": [
+    {
+      "name": "jab",
+      "input": "neutral",
+      "aerial": false,
+      "startup": 3,
+      "active": 3,
+      "recovery": 10,
+      "landing_lag": 0,
+      "hitboxes": [
+        {
+          "first": 0,
+          "last": 2,
+          "aabb": { "center": [0.28, 0.58], "half": [0.18, 0.1] },
+          "damage": 3,
+          "base_knockback": 0.055,
+          "knockback_scaling": 0.0003,
+          "angle_deg": 70
+        }
+      ]
+    },
+    {
+      "name": "forward_attack",
+      "input": "forward",
+      "aerial": false,
+      "startup": 10,
+      "active": 4,
+      "recovery": 18,
+      "landing_lag": 0,
+      "hitboxes": [
+        {
+          "first": 0,
+          "last": 3,
+          "aabb": { "center": [0.37, 0.42], "half": [0.27, 0.36] },
+          "damage": 12,
+          "base_knockback": 0.07,
+          "knockback_scaling": 0.0019,
+          "angle_deg": 40
+        }
+      ]
+    },
+    {
+      "name": "up_air",
+      "input": "up",
+      "aerial": true,
+      "startup": 5,
+      "active": 4,
+      "recovery": 15,
+      "landing_lag": 8,
+      "hitboxes": [
+        {
+          "first": 0,
+          "last": 1,
+          "aabb": { "center": [0.12, 0.84], "half": [0.18, 0.24] },
+          "damage": 8,
+          "base_knockback": 0.075,
+          "knockback_scaling": 0.0017,
+          "angle_deg": 80
+        },
+        {
+          "first": 2,
+          "last": 3,
+          "aabb": { "center": [-0.08, 0.9], "half": [0.2, 0.2] },
+          "damage": 8,
+          "base_knockback": 0.075,
+          "knockback_scaling": 0.0017,
+          "angle_deg": 80
+        }
+      ]
+    },
+    {
+      "name": "down_attack",
+      "input": "down",
+      "aerial": false,
+      "startup": 6,
+      "active": 4,
+      "recovery": 14,
+      "landing_lag": 0,
+      "hitboxes": [
+        {
+          "first": 0,
+          "last": 3,
+          "aabb": { "center": [0.26, 0.11], "half": [0.2, 0.11] },
+          "damage": 7,
+          "base_knockback": 0.075,
+          "knockback_scaling": 0.001,
+          "angle_deg": 78
+        }
+      ]
+    },
+    {
+      "name": "neutral_air",
+      "input": "neutral",
+      "aerial": true,
+      "startup": 4,
+      "active": 10,
+      "recovery": 12,
+      "landing_lag": 6,
+      "hitboxes": [
+        {
+          "first": 0,
+          "last": 2,
+          "aabb": { "center": [0.29, 0.44], "half": [0.17, 0.13] },
+          "damage": 8,
+          "base_knockback": 0.064,
+          "knockback_scaling": 0.0012,
+          "angle_deg": 45
+        },
+        {
+          "first": 0,
+          "last": 2,
+          "aabb": { "center": [-0.27, 0.33], "half": [0.17, 0.13] },
+          "damage": 8,
+          "base_knockback": 0.064,
+          "knockback_scaling": 0.0012,
+          "angle_deg": 135
+        },
+        {
+          "first": 3,
+          "last": 9,
+          "aabb": { "center": [0.29, 0.44], "half": [0.17, 0.13] },
+          "damage": 5,
+          "base_knockback": 0.04,
+          "knockback_scaling": 0.0012,
+          "angle_deg": 45
+        },
+        {
+          "first": 3,
+          "last": 9,
+          "aabb": { "center": [-0.27, 0.33], "half": [0.17, 0.13] },
+          "damage": 5,
+          "base_knockback": 0.04,
+          "knockback_scaling": 0.0012,
+          "angle_deg": 135
+        }
+      ]
+    },
+    {
+      "name": "forward_air",
+      "input": "forward",
+      "aerial": true,
+      "startup": 8,
+      "active": 4,
+      "recovery": 18,
+      "landing_lag": 12,
+      "hitboxes": [
+        {
+          "first": 0,
+          "last": 0,
+          "aabb": { "center": [0.32, 0.94], "half": [0.14, 0.24] },
+          "damage": 11,
+          "base_knockback": 0.07,
+          "knockback_scaling": 0.0018,
+          "angle_deg": 42
+        },
+        {
+          "first": 1,
+          "last": 3,
+          "aabb": { "center": [0.5, 0.47], "half": [0.29, 0.23] },
+          "damage": 11,
+          "base_knockback": 0.07,
+          "knockback_scaling": 0.0018,
+          "angle_deg": 42
+        }
+      ]
+    },
+    {
+      "name": "up_attack",
+      "input": "up",
+      "aerial": false,
+      "startup": 5,
+      "active": 5,
+      "recovery": 16,
+      "landing_lag": 0,
+      "hitboxes": [
+        {
+          "first": 0,
+          "last": 1,
+          "aabb": { "center": [0.17, 0.92], "half": [0.24, 0.28] },
+          "damage": 8,
+          "base_knockback": 0.08,
+          "knockback_scaling": 0.0014,
+          "angle_deg": 86
+        },
+        {
+          "first": 2,
+          "last": 4,
+          "aabb": { "center": [-0.28, 0.88], "half": [0.32, 0.24] },
+          "damage": 8,
+          "base_knockback": 0.08,
+          "knockback_scaling": 0.0014,
+          "angle_deg": 94
+        }
+      ]
+    },
+    {
+      "name": "back_air",
+      "input": "back",
+      "aerial": true,
+      "startup": 7,
+      "active": 4,
+      "recovery": 17,
+      "landing_lag": 10,
+      "hitboxes": [
+        {
+          "first": 0,
+          "last": 3,
+          "aabb": { "center": [-0.31, 0.49], "half": [0.19, 0.13] },
+          "damage": 12,
+          "base_knockback": 0.075,
+          "knockback_scaling": 0.002,
+          "angle_deg": 142
+        }
+      ]
+    },
+    {
+      "name": "down_air",
+      "input": "down",
+      "aerial": true,
+      "startup": 9,
+      "active": 5,
+      "recovery": 18,
+      "landing_lag": 14,
+      "hitboxes": [
+        {
+          "first": 0,
+          "last": 4,
+          "aabb": { "center": [0.03, 0.06], "half": [0.17, 0.15] },
+          "damage": 10,
+          "base_knockback": 0.06,
+          "knockback_scaling": 0.0014,
+          "angle_deg": 270
+        }
+      ]
+    },
+    {
+      "name": "ledge_attack",
+      "input": "ledge",
+      "aerial": false,
+      "startup": 22,
+      "active": 4,
+      "recovery": 20,
+      "landing_lag": 0,
+      "hitboxes": [
+        {
+          "first": 0,
+          "last": 3,
+          "aabb": { "center": [0.26, 0.14], "half": [0.22, 0.14] },
+          "damage": 8,
+          "base_knockback": 0.085,
+          "knockback_scaling": 0.0009,
+          "angle_deg": 45
+        }
+      ]
+    }
+  ]
+}

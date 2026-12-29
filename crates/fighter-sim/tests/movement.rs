@@ -73,7 +73,7 @@ fn full_jump(world: &mut World, id: u64, rules: &Rules, extra: u32) -> Fighter {
         id,
         rules,
         JUMP | extra,
-        rules.character.jumpsquat_frames as usize + 1,
+        rules.characters[0].jumpsquat_frames as usize + 1,
     );
     assert!(!f.grounded && f.action == Action::Jump);
     f
@@ -92,7 +92,7 @@ fn land_and_settle(world: &mut World, id: u64, rules: &Rules) {
         id,
         rules,
         0,
-        rules.character.landing_lag_frames as usize,
+        rules.characters[0].landing_lag_frames as usize,
     );
     assert_eq!(fighter(world, id).action, Action::Idle);
 }
@@ -104,10 +104,10 @@ fn get_running(world: &mut World, id: u64, rules: &Rules) -> Fighter {
         id,
         rules,
         RIGHT,
-        rules.character.dash_frames as usize + 4,
+        rules.characters[0].dash_frames as usize + 4,
     );
     assert_eq!(f.action, Action::Run);
-    assert_eq!(f.velocity.x, rules.character.run_speed);
+    assert_eq!(f.velocity.x, rules.characters[0].run_speed);
     f
 }
 
@@ -119,7 +119,7 @@ fn after_landing(inputs: &[u32]) -> Fighter {
     while !fighter(&world, id).grounded {
         step(&mut world, &[0], &rules);
     }
-    let lag = rules.character.landing_lag_frames as usize;
+    let lag = rules.characters[0].landing_lag_frames as usize;
     for n in 0..lag {
         assert_eq!(fighter(&world, id).action, Action::Landing, "frame {n}");
         step(&mut world, &[inputs[n.min(inputs.len() - 1)]], &rules);
@@ -178,7 +178,7 @@ fn falls_and_lands_on_the_platform_with_landing_lag() {
     assert!((31..=35).contains(&frames), "{frames} frames to land");
 
     // Nothing comes out during landing lag; the first free frame acts.
-    let lag = rules.character.landing_lag_frames as usize;
+    let lag = rules.characters[0].landing_lag_frames as usize;
     let f = run(&mut world, id, &rules, 0, lag - 1);
     assert_eq!(f.action, Action::Landing);
     step(&mut world, &[JUMP], &rules);
@@ -193,8 +193,8 @@ fn fall_speed_is_capped() {
     put_in_air(&mut world, id, fx(8), fx(8)); // off the stage's side
     let f = run(&mut world, id, &rules, 0, 60);
     assert!(!f.grounded);
-    assert_eq!(f.velocity.y, -rules.character.max_fall_speed);
-    let c = &rules.character;
+    assert_eq!(f.velocity.y, -rules.characters[0].max_fall_speed);
+    let c = &rules.characters[0];
     let ratio = c.max_fall_speed / c.jump_velocity;
     assert!(
         ratio > Fx::from_ratio(7, 10) && ratio < Fx::from_ratio(8, 10),
@@ -204,7 +204,7 @@ fn fall_speed_is_capped() {
 
 #[test]
 fn jumpsquat_then_full_jump_or_short_hop() {
-    let c = Rules::default().character;
+    let c = Rules::default().characters.remove(0);
     // Held through the jumpsquat: full jump.
     let (mut world, id, rules) = one_fighter();
     for frame in 0..c.jumpsquat_frames {
@@ -229,7 +229,7 @@ fn jumpsquat_then_full_jump_or_short_hop() {
 #[test]
 fn jump_height_and_timing_follow_jump_velocity_and_gravity() {
     let (mut world, id, rules) = one_fighter();
-    let squat = rules.character.jumpsquat_frames as usize;
+    let squat = rules.characters[0].jumpsquat_frames as usize;
     let mut inputs = vec![JUMP; squat + 1];
     inputs.extend([0; 80]);
     let mut apex = Fx::ZERO;
@@ -249,8 +249,8 @@ fn jump_height_and_timing_follow_jump_velocity_and_gravity() {
     // The liftoff frame moves by the jump speed; each later frame k rises
     // v - k·g while that is positive. Raw units, as the simulation does.
     let (v, g) = (
-        rules.character.jump_velocity.raw(),
-        rules.character.gravity.raw(),
+        rules.characters[0].jump_velocity.raw(),
+        rules.characters[0].gravity.raw(),
     );
     let rising_frames = (1..).take_while(|k| v - k * g > 0).count() as i32;
     let expected: i32 = v + (1..=rising_frames).map(|k| v - k * g).sum::<i32>();
@@ -271,7 +271,7 @@ fn jump_height_and_timing_follow_jump_velocity_and_gravity() {
 #[test]
 fn exactly_one_double_jump_and_it_replaces_momentum() {
     let (mut world, id, rules) = one_fighter();
-    let c = &rules.character;
+    let c = &rules.characters[0];
     get_running(&mut world, id, &rules);
     full_jump(&mut world, id, &rules, RIGHT);
     run(&mut world, id, &rules, RIGHT, 5);
@@ -318,7 +318,7 @@ fn holding_jump_does_not_jump_again() {
 #[test]
 fn dash_then_run() {
     let (mut world, id, rules) = one_fighter();
-    let c = &rules.character;
+    let c = &rules.characters[0];
     step(&mut world, &[RIGHT], &rules);
     let f = fighter(&world, id);
     assert_eq!(f.action, Action::Dash);
@@ -333,7 +333,7 @@ fn dash_then_run() {
 
 #[test]
 fn dash_dance_reverses_at_any_point_of_the_dash() {
-    let c = Rules::default().character;
+    let c = Rules::default().characters.remove(0);
     for at in 1..c.dash_frames as usize {
         let (mut world, id, rules) = one_fighter();
         run(&mut world, id, &rules, RIGHT, at);
@@ -369,7 +369,7 @@ fn dash_dance(hold: usize, overlap: usize) -> Vec<Action> {
 
 #[test]
 fn a_dash_dance_at_any_human_tempo_never_skids() {
-    let dash = Rules::default().character.dash_frames as usize;
+    let dash = Rules::default().characters[0].dash_frames as usize;
     for hold in 1..=dash {
         // The overlap frames already count toward the new dash.
         for overlap in [0, 1, 3].into_iter().filter(|o| hold + o <= dash) {
@@ -414,7 +414,7 @@ fn both_directions_held_roll_to_the_newest_then_go_neutral() {
 #[test]
 fn both_directions_held_in_the_air_is_neutral_drift() {
     let (mut world, id, rules) = one_fighter();
-    let c = &rules.character;
+    let c = &rules.characters[0];
     put_in_air(&mut world, id, Fx::ZERO, fx(5));
     run(&mut world, id, &rules, RIGHT, 20);
     let f = run(&mut world, id, &rules, LEFT | RIGHT, 10);
@@ -426,7 +426,7 @@ fn both_directions_held_in_the_air_is_neutral_drift() {
 #[test]
 fn letting_go_of_a_run_skids_to_a_stop() {
     let (mut world, id, rules) = one_fighter();
-    let c = &rules.character;
+    let c = &rules.characters[0];
     get_running(&mut world, id, &rules);
     step(&mut world, &[0], &rules);
     let f = fighter(&world, id);
@@ -442,7 +442,7 @@ fn letting_go_of_a_run_skids_to_a_stop() {
 #[test]
 fn turning_from_a_run_skids_then_runs_back() {
     let (mut world, id, rules) = one_fighter();
-    let c = &rules.character;
+    let c = &rules.characters[0];
     get_running(&mut world, id, &rules);
     step(&mut world, &[LEFT], &rules);
     assert_eq!(fighter(&world, id).action, Action::RunTurn);
@@ -461,7 +461,7 @@ fn turning_from_a_run_skids_then_runs_back() {
 #[test]
 fn a_turn_out_of_a_brake_continues_the_same_skid() {
     let (mut world, id, rules) = one_fighter();
-    let c = &rules.character;
+    let c = &rules.characters[0];
     get_running(&mut world, id, &rules);
     let f = run(&mut world, id, &rules, 0, 5); // braking
     assert_eq!((f.action, f.action_frame), (Action::RunBrake, 4));
@@ -493,7 +493,7 @@ fn a_turn_out_of_a_brake_continues_the_same_skid() {
 #[test]
 fn landing_with_a_direction_held_walks_and_a_new_press_dashes() {
     let (mut world, id, rules) = one_fighter();
-    let c = &rules.character;
+    let c = &rules.characters[0];
     full_jump(&mut world, id, &rules, RIGHT);
     let mut n = 0;
     while matches!(
@@ -521,7 +521,7 @@ fn landing_with_a_direction_held_walks_and_a_new_press_dashes() {
 #[test]
 fn walking_accelerates_turns_and_slides_to_a_stop() {
     let (mut world, id, rules) = one_fighter();
-    let c = &rules.character;
+    let c = &rules.characters[0];
     step(&mut world, &[RIGHT | WALK], &rules);
     let f = fighter(&world, id);
     assert_eq!(f.action, Action::Walk);
@@ -556,7 +556,7 @@ fn running_off_the_edge_falls_with_one_jump_left() {
             assert_eq!(f.jumps_left, 1);
             assert_eq!(f.action, Action::Fall);
             assert!(
-                f.velocity.x <= rules.character.air_speed,
+                f.velocity.x <= rules.characters[0].air_speed,
                 "clamped on entering fall"
             );
         }
@@ -597,13 +597,13 @@ fn facing_changes_on_the_ground_but_not_in_the_air() {
     assert!(!f.grounded);
     assert_eq!(f.facing, Facing::Left, "no turning in the air");
     assert!(f.velocity.x > Fx::ZERO, "but air control steers right");
-    assert!(f.velocity.x <= rules.character.air_speed);
+    assert!(f.velocity.x <= rules.characters[0].air_speed);
 }
 
 #[test]
 fn jumping_carries_ground_speed_until_the_jump_ends() {
     let (mut world, id, rules) = one_fighter();
-    let c = &rules.character;
+    let c = &rules.characters[0];
     get_running(&mut world, id, &rules);
     // The jumpsquat slides with doubled traction (above walk speed).
     step(&mut world, &[RIGHT | JUMP], &rules);
@@ -674,7 +674,7 @@ fn running_jumps_go_further_than_standing_ones() {
 #[test]
 fn air_drift_reaches_top_speed_and_air_friction_slows_it() {
     let (mut world, id, rules) = one_fighter();
-    let c = &rules.character;
+    let c = &rules.characters[0];
     put_in_air(&mut world, id, Fx::ZERO, fx(5));
     let f = run(&mut world, id, &rules, RIGHT, 20);
     assert_eq!(f.velocity.x, c.air_speed);
@@ -723,7 +723,7 @@ fn early_flick_fast_falls(early: usize) -> bool {
 
 #[test]
 fn a_held_flick_just_before_the_top_still_fast_falls() {
-    let window = Rules::default().character.fast_fall_flick_frames as usize;
+    let window = Rules::default().characters[0].fast_fall_flick_frames as usize;
     // Flicked on the falling frame itself (0) up to window - 1 frames
     // before: fast fall on the first falling frame, as in Melee.
     for early in 0..window {
@@ -750,7 +750,7 @@ fn a_held_flick_just_before_the_top_still_fast_falls() {
 #[test]
 fn fast_fall_only_after_the_apex() {
     let (mut world, id, rules) = one_fighter();
-    let c = &rules.character;
+    let c = &rules.characters[0];
     full_jump(&mut world, id, &rules, 0);
     step(&mut world, &[DOWN], &rules);
     let f = fighter(&world, id);

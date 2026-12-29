@@ -5,6 +5,7 @@
 use rollback_net::input::{INPUT_ATTACK, INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT, pressed};
 
 use crate::action::Action;
+use crate::defaults::of;
 use crate::fx::Vec2Fx;
 use crate::movement::set_action;
 use crate::sim::Rules;
@@ -40,7 +41,8 @@ pub fn new_fighter(player: u8, rules: &Rules) -> Fighter {
         stocks: rules.flow.stocks,
         ..Default::default()
     };
-    stage::respawn(&mut f, &rules.character, &rules.stage);
+    let c = of(&rules.characters, &f);
+    stage::respawn(&mut f, c, &rules.stage);
     f
 }
 
@@ -78,7 +80,8 @@ pub fn end_frame(m: &mut MatchState, fighters: &mut [Fighter], rules: &Rules) {
         if counting {
             f.stocks = f.stocks.saturating_sub(1);
         }
-        stage::respawn(f, &rules.character, &rules.stage);
+        let c = of(&rules.characters, f);
+        stage::respawn(f, c, &rules.stage);
         f.invulnerable = rules.combat.respawn_invulnerable_frames;
         if counting && f.stocks == 0 {
             f.invulnerable = 0;

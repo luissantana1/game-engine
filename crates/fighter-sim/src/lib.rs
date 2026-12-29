@@ -5,7 +5,7 @@
 //! simulation never uses `f32`/`f64`: numbers are [`Fx`] (Q16.16 fixed
 //! point), angles are whole degrees, and `sin`/`cos` come from a fixed
 //! table. Floats appear only when handing positions to the renderer
-//! ([`Fx::to_f32`]).
+//! ([`Fx::to_f32`]) and when reading files ([`data`]).
 //!
 //! The crate knows nothing about rendering, windows or animation (spec 007,
 //! D2), so it can be tested headless.
@@ -15,6 +15,7 @@
 pub mod action;
 pub mod attack;
 pub mod combat;
+pub mod data;
 pub mod defaults;
 pub mod defense;
 pub mod ecb;
@@ -28,6 +29,7 @@ pub mod sim;
 pub mod stage;
 pub mod state;
 mod trig_table;
+pub mod validate;
 
 pub use action::Action;
 pub use attack::{HitboxDef, MoveDef, MoveInput, MovePhase};

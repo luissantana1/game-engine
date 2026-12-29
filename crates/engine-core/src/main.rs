@@ -20,6 +20,8 @@ use engine_core::args::CliArgs;
 use engine_core::characters;
 use engine_core::components::{Camera, RenderQueue, register_game_components};
 #[cfg(feature = "animation")]
+use engine_core::fighter_data::{self, FighterData};
+#[cfg(feature = "animation")]
 use engine_core::fighter_mode::{self, FighterMode};
 use engine_core::fps::FpsCounter;
 #[cfg(feature = "animation")]
@@ -250,6 +252,26 @@ impl App {
         schedule
     }
 
+    /// The files of the characters that loaded (in the same order) and of
+    /// the chosen stage, with the mods' versions first.
+    #[cfg(feature = "animation")]
+    fn load_fighter_data(&self) -> FighterData {
+        let overlay = self
+            .args
+            .mod_dir
+            .as_deref()
+            .and_then(|dir| engine_core::mod_loading::scan_mod_dir(std::path::Path::new(dir)).ok())
+            .map(|mods| mods.overlay)
+            .unwrap_or_default();
+        let names: Vec<&str> = self.characters.iter().map(|c| c.name.as_str()).collect();
+        let base = std::path::Path::new("");
+        let data = fighter_data::load(base, &overlay, &names, &self.args.stage);
+        for problem in &data.problems {
+            tracing::error!("{problem}");
+        }
+        data
+    }
+
     fn start_matchbox_session(
         room_url: &str,
         input_delay: usize,
@@ -399,9 +421,11 @@ impl ApplicationHandler for App {
                 }
             }
             if self.args.fighter {
+                let data = self.load_fighter_data();
                 match FighterMode::new(
                     &mut renderer,
                     &self.characters,
+                    data,
                     self.args.synctest,
                     fighter_mode::DebugDraw {
                         ecb: self.args.debug_ecb,

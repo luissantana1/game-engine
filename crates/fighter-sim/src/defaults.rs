@@ -1,9 +1,12 @@
 //! Character and stage definitions: read-only data, the same on every
-//! peer and not part of rollback state. Phase F loads them from JSON; until
-//! then the built-in defaults below are the only ones.
+//! peer and not part of rollback state. The game loads them from JSON
+//! ([`crate::data`]); the built-in ones below stand in for a missing or
+//! broken file, and are what the tests use.
 //!
 //! Units: 1 = one metre (about a character's height). Speeds are per frame
 //! at 60 frames per second, so 3 m/s is 0.05.
+
+use serde::{Deserialize, Serialize};
 
 use crate::attack::{HitboxDef, MoveDef, MoveInput};
 use crate::defense::{DodgeDef, ShieldDef};
@@ -12,9 +15,11 @@ use crate::fx::{Fx, Vec2Fx};
 use crate::grab::GrabDef;
 use crate::ledge::{GetUp, LedgeDef};
 use crate::math::Aabb;
+use crate::state::Fighter;
 
 /// How a character moves.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CharacterDef {
     pub name: String,
     /// Top walking speed (walk modifier held), per frame.
@@ -111,8 +116,15 @@ pub struct CharacterDef {
     pub moves: Vec<MoveDef>,
 }
 
+/// `f`'s character. `cast` is one per player, in player order; with fewer
+/// characters than players they repeat.
+pub fn of<'a>(cast: &'a [CharacterDef], f: &Fighter) -> &'a CharacterDef {
+    &cast[f.player as usize % cast.len()]
+}
+
 /// What collides with a platform.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PlatformKind {
     /// Floor, walls and ceiling.
     Solid,
@@ -121,7 +133,8 @@ pub enum PlatformKind {
     PassThrough,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Platform {
     pub rect: Aabb,
     pub kind: PlatformKind,
@@ -140,7 +153,8 @@ impl Platform {
 }
 
 /// The arena.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StageDef {
     pub name: String,
     /// Everything fighters stand on. Index 0 is the main stage.
